@@ -16,7 +16,9 @@ class SettingsTest {
         assertEquals(Provider.ELEVENLABS, s.transcription.provider)
         assertEquals("auto", s.transcription.language)
         assertEquals(30_000, s.transcription.timeoutMs)
-        assertEquals("scribe_v2", s.transcription.elevenlabs.model)
+        assertEquals("scribe_v3", s.transcription.elevenlabs.model)
+        assertEquals(NumbersFormat.DIGITS, s.transcription.elevenlabs.numbersFormat)
+        assertTrue(s.transcription.elevenlabs.secondaryLanguages.isEmpty())
         assertEquals("gpt-4o-transcribe", s.transcription.openai.model)
         assertEquals("gpt-6-luna", s.polish.model)
         assertEquals("none", s.polish.reasoningEffort)
@@ -39,6 +41,21 @@ class SettingsTest {
         val back = Settings.decode(s.encode())
         assertEquals(s, back)
         assertNull(back.polish.reasoningEffort) // null = omit, must not come back as the "none" default
+    }
+
+    @Test
+    fun scribeV3OptionsRoundTripAndOldDocumentsKeepTheirModel() {
+        val s = Settings(transcription = TranscriptionSettings(elevenlabs = ElevenLabsSettings(numbersFormat = NumbersFormat.WORDS, secondaryLanguages = listOf("en", "de"))))
+        val text = s.encode()
+        assertTrue(text.contains("\"numbersFormat\": \"words\""), text)
+        assertEquals(s, Settings.decode(text))
+        // A document saved by 0.2.x pins scribe_v2 and gets the new options' defaults.
+        val old = Settings.decode("""{"transcription":{"elevenlabs":{"model":"scribe_v2","keyterms":true,"noVerbatim":true}}}""")
+        assertEquals("scribe_v2", old.transcription.elevenlabs.model)
+        assertEquals(NumbersFormat.DIGITS, old.transcription.elevenlabs.numbersFormat)
+        assertTrue(old.transcription.elevenlabs.secondaryLanguages.isEmpty())
+        assertTrue(isScribeV3("scribe_v3") && isScribeV3(" scribe_v3_experimental "))
+        assertFalse(isScribeV3("scribe_v2") || isScribeV3("scribe_v30"))
     }
 
     @Test

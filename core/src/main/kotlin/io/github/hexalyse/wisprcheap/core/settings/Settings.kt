@@ -67,12 +67,37 @@ data class TranscriptionSettings(
 @Serializable
 data class ElevenLabsSettings(
     val baseUrl: String = ELEVENLABS_BASE_URL,
-    val model: String = "scribe_v2",
+    val model: String = "scribe_v3",
     /** Send the dictionary as Scribe keyterms (+$0.05/h). */
     val keyterms: Boolean = true,
     /** Let Scribe remove filler words itself. */
     val noVerbatim: Boolean = true,
+    /** How Scribe v3 writes spoken numbers (`numbers_format`). */
+    val numbersFormat: NumbersFormat = NumbersFormat.DIGITS,
+    /**
+     * Extra spoken languages for mixed-language audio (canonical ISO codes, Scribe v3 only). Sent as
+     * `secondary_language_codes`, only when a primary language is set (ElevenLabs returns HTTP 500 otherwise).
+     */
+    val secondaryLanguages: List<String> = emptyList(),
 )
+
+/** How ElevenLabs Scribe v3 formats spoken numbers. */
+@Serializable
+enum class NumbersFormat(val id: String) {
+    /** Let Scribe decide (`numbers_format` omitted). */
+    @SerialName("auto") AUTO("auto"),
+    /** "42". */
+    @SerialName("digits") DIGITS("digits"),
+    /** "forty-two". */
+    @SerialName("words") WORDS("words"),
+    ;
+
+    /** The `numbers_format` value, or null to omit it. */
+    val apiValue: String? get() = if (this == AUTO) null else id
+}
+
+/** Scribe v3-only parameters (`numbers_format`, `secondary_language_codes`) are rejected by older Scribe models. */
+fun isScribeV3(model: String): Boolean = model.trim().let { it == "scribe_v3" || it.startsWith("scribe_v3_") }
 
 @Serializable
 data class OpenAiTranscriptionSettings(

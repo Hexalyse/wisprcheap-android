@@ -48,11 +48,12 @@ class PipelineTest {
         assertEquals("el-key", stt.headers["xi-api-key"])
         assertEquals(
             listOf(
-                "model_id" to "scribe_v2",
+                "model_id" to "scribe_v3",
                 "file" to "<file audio.pcm application/octet-stream 32000>",
                 "file_format" to "pcm_s16le_16",
                 "tag_audio_events" to "false",
                 "timestamps_granularity" to "none",
+                "numbers_format" to "digits",
             ),
             formFields(stt),
         )
@@ -81,7 +82,7 @@ class PipelineTest {
         assertEquals("com.whatsapp", e.app)
         assertEquals("gpt-6-luna", e.polish!!.model)
         assertEquals(100, e.polish.inputTokens)
-        assertEquals(0.0000611, e.costUsd.transcription) // 1 s of scribe_v2 = 0.22/3600, rounded to 7 decimals
+        assertEquals(0.0000556, e.costUsd.transcription) // 1 s of scribe_v3 = 0.20/3600, rounded to 7 decimals
         assertEquals(0.0000125, e.costUsd.polish) // (100 × 0.1 + 5 × 0.5) / 1e6
         assertEquals(0.0000736, e.costUsd.total)
         assertTrue(h.logs.any { it.startsWith("I Inserted (1.0s audio | stt ") && it.endsWith("~$0.00007) → com.whatsapp") }, "${h.logs}")

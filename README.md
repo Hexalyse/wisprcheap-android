@@ -12,8 +12,9 @@ the same providers, prompts, prices and history format.
 ## Features
 
 - **Hold the bubble** to talk, release to insert. **Tap it** to record hands-free, with Cancel / Send.
-- **Speech-to-text** with ElevenLabs Scribe (default) or OpenAI. Your dictionary is sent as keyterms
-  or as a prompt.
+- **Speech-to-text** with ElevenLabs Scribe v3 (default) or OpenAI. Your dictionary is sent as keyterms
+  or as a prompt. Scribe v3 options: numbers as digits or words, and secondary languages for
+  mixed-language speech.
 - **LLM cleanup**: removes filler words and false starts and fixes punctuation. It works with any
   OpenAI-compatible endpoint (OpenAI, Groq, OpenRouter, Ollama…).
 - **Command mode**: slide up while holding (or tap ✨) and speak an instruction ("make it more formal",
@@ -29,7 +30,7 @@ the same providers, prompts, prices and history format.
 - Haptic feedback, a draggable bubble that follows the keyboard, excluded apps, and a dark/light
   Material You theme.
 
-Typical cost: about **$0.35 per 10,000 dictated words** with the defaults (Scribe v2 + gpt-6-luna).
+Typical cost: about **$0.32 per 10,000 dictated words** with the defaults (Scribe v3 + gpt-6-luna).
 
 ## Install
 

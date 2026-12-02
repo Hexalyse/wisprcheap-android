@@ -9,6 +9,8 @@ import io.github.hexalyse.wisprcheap.core.settings.ElevenLabsSettings
 import io.github.hexalyse.wisprcheap.core.settings.OpenAiTranscriptionSettings
 import io.github.hexalyse.wisprcheap.core.settings.Provider
 import io.github.hexalyse.wisprcheap.core.settings.Settings
+import io.github.hexalyse.wisprcheap.core.settings.isScribeV3
+import io.github.hexalyse.wisprcheap.core.translate.Languages
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -49,6 +51,13 @@ interface Transcriber {
                     if (keyterms.size > 100) {
                         warn("[transcribe] ${keyterms.size} keyterms: ElevenLabs bills each request at least 20 s above 100 keyterms.")
                     }
+                    if (t.elevenlabs.secondaryLanguages.isNotEmpty()) {
+                        if (!isScribeV3(t.elevenlabs.model)) {
+                            warn("[transcribe] Secondary languages are only supported by Scribe v3; ignored for model ${t.elevenlabs.model}.")
+                        } else if (isAuto(t.language)) {
+                            warn("[transcribe] Secondary languages need a spoken language (not auto-detect); ignored unless a translation pair sets a source language.")
+                        }
+                    }
                     ElevenLabsTranscriber(http, t.elevenlabs, keys.elevenlabs.trim(), t.language, t.timeoutMs, keyterms)
                 }
                 Provider.OPENAI -> OpenAiTranscriber(
@@ -74,6 +83,8 @@ object Keyterms {
     }
 }
 
+private fun isAuto(language: String) = language.isBlank() || language.trim().equals("auto", ignoreCase = true)
+
 private fun parseText(body: String): String =
     Http.parseJson(body).jsonObject["text"]?.jsonPrimitive?.contentOrNull?.trim() ?: ""
 
@@ -90,7 +101,7 @@ class ElevenLabsTranscriber(
     override val keytermCount: Int get() = keyterms.size
 
     override suspend fun transcribe(pcm: ShortArray, language: String?): String {
-        val lang = language ?: defaultLanguage
+        val primary = (language ?: defaultLanguage).trim().takeUnless(::isAuto)
         // Raw 16 kHz mono s16le is accepted directly and gives lower latency than an encoded file.
         val form = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("model_id", opts.model)
@@ -98,8 +109,18 @@ class ElevenLabsTranscriber(
             .addFormDataPart("file_format", "pcm_s16le_16")
             .addFormDataPart("tag_audio_events", "false")
             .addFormDataPart("timestamps_granularity", "none")
-        if (lang != "auto") form.addFormDataPart("language_code", lang)
+        if (primary != null) form.addFormDataPart("language_code", primary)
         if (opts.noVerbatim) form.addFormDataPart("no_verbatim", "true")
+        if (isScribeV3(opts.model)) {
+            opts.numbersFormat.apiValue?.let { form.addFormDataPart("numbers_format", it) }
+            // ElevenLabs returns HTTP 500 when secondary_language_codes is sent without language_code.
+            if (primary != null) {
+                val primaryCode = Languages.canonical(primary)
+                opts.secondaryLanguages.mapNotNull(Languages::canonical).distinct()
+                    .filter { it != primaryCode }
+                    .forEach { form.addFormDataPart("secondary_language_codes", it) }
+            }
+        }
         for (term in keyterms) form.addFormDataPart("keyterms", term)
         val request = Request.Builder()
             .url("${Http.trimSlash(opts.baseUrl)}/v1/speech-to-text")
@@ -127,13 +148,13 @@ class OpenAiTranscriber(
     override val keytermCount = 0
 
     override suspend fun transcribe(pcm: ShortArray, language: String?): String {
-        val lang = language ?: defaultLanguage
+        val primary = (language ?: defaultLanguage).trim().takeUnless(::isAuto)
         val form = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("model", opts.model)
             .addFormDataPart("file", "audio.wav", Pcm.encodeWav(pcm).toRequestBody(WAV))
             .addFormDataPart("response_format", "json")
             .addFormDataPart("temperature", "0")
-        if (lang != "auto") form.addFormDataPart("language", lang)
+        if (primary != null) form.addFormDataPart("language", primary)
         if (prompt.isNotEmpty()) form.addFormDataPart("prompt", prompt)
         val request = Request.Builder()
             .url("${Http.trimSlash(opts.baseUrl)}/audio/transcriptions")

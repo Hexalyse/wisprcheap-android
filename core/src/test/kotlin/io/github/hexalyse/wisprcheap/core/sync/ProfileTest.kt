@@ -4,11 +4,13 @@ import io.github.hexalyse.wisprcheap.core.settings.ApiKeys
 import io.github.hexalyse.wisprcheap.core.settings.CommandSettings
 import io.github.hexalyse.wisprcheap.core.settings.DictionaryEntry
 import io.github.hexalyse.wisprcheap.core.settings.LlmOverride
+import io.github.hexalyse.wisprcheap.core.settings.NumbersFormat
 import io.github.hexalyse.wisprcheap.core.settings.PriceOverride
 import io.github.hexalyse.wisprcheap.core.settings.PricingSettings
 import io.github.hexalyse.wisprcheap.core.settings.Settings
 import io.github.hexalyse.wisprcheap.core.settings.TranslationPairSetting
 import io.github.hexalyse.wisprcheap.core.settings.TranslationSettings
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.test.Test
@@ -29,7 +31,9 @@ class ProfileTest {
     @Test
     fun profileShape() {
         val p = SyncProfile.profile(rich, keys, dk)
-        assertEquals(28, p.values.count { it.kind == SyncProfile.SETTING })
+        assertEquals(30, p.values.count { it.kind == SyncProfile.SETTING })
+        assertEquals(JsonPrimitive("digits"), p["setting/transcription.elevenlabs.numbersFormat"]!!.value)
+        assertEquals(JsonArray(emptyList()), p["setting/transcription.elevenlabs.secondaryLanguages"]!!.value)
         assertEquals(SyncProfile.INHERIT, p["setting/command.baseUrl"]!!.value)
         assertEquals(JsonPrimitive("low"), p["setting/command.reasoningEffort"]!!.value)
         assertEquals(JsonNull, p["setting/command.temperature"]!!.value)
@@ -58,6 +62,25 @@ class ProfileTest {
     }
 
     @Test
+    fun scribeV3SettingsFromTheDesktopAreCanonicalized() {
+        val r = SyncProfile.apply(
+            Settings(), ApiKeys(), dk,
+            listOf(
+                Incoming("setting", "transcription.elevenlabs.numbersFormat", JsonPrimitive("words")),
+                Incoming(
+                    "setting", "transcription.elevenlabs.secondaryLanguages",
+                    JsonArray(listOf("FR", "en-US", "fra").map(::JsonPrimitive)),
+                ),
+            ),
+        )
+        assertTrue(r.ignored.isEmpty(), r.ignored.toString())
+        assertEquals(NumbersFormat.WORDS, r.settings.transcription.elevenlabs.numbersFormat)
+        assertEquals(listOf("fr", "en"), r.settings.transcription.elevenlabs.secondaryLanguages)
+        val p = SyncProfile.profile(r.settings, r.keys, dk)
+        assertEquals("""["fr","en"]""", canonicalJson(p["setting/transcription.elevenlabs.secondaryLanguages"]!!.value))
+    }
+
+    @Test
     fun deletionsAndInvalidValues() {
         val base = SyncProfile.apply(rich, keys, dk, emptyList())
         val del = SyncProfile.apply(
@@ -68,12 +91,16 @@ class ProfileTest {
                 Incoming("price", dk.blindId("price", "my-llm"), null),
                 Incoming("setting", "polish.temperature", JsonPrimitive(5.0)),
                 Incoming("setting", "transcription.provider", JsonPrimitive("nope")),
+                Incoming("setting", "transcription.elevenlabs.numbersFormat", JsonPrimitive("roman")),
+                Incoming("setting", "transcription.elevenlabs.secondaryLanguages", JsonArray(listOf(JsonPrimitive("en"), JsonPrimitive("auto")))),
+                Incoming("setting", "transcription.elevenlabs.secondaryLanguages", JsonPrimitive("en")),
             ),
         )
         assertEquals(listOf("pnpm"), del.settings.dictionary.map { it.term.trim() })
         assertEquals(listOf(TranslationPairSetting(null, "de")), del.settings.translation.pairs)
         assertTrue(del.settings.pricing.overrides.isEmpty())
-        assertEquals(2, del.ignored.size)
+        assertEquals(5, del.ignored.size)
+        assertTrue(del.settings.transcription.elevenlabs.secondaryLanguages.isEmpty())
         assertEquals(null, del.settings.polish.temperature)
     }
 }

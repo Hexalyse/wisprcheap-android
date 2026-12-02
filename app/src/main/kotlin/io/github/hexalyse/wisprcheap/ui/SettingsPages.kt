@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -54,11 +55,13 @@ import io.github.hexalyse.wisprcheap.core.settings.DEFAULT_POLISH_INSTRUCTIONS
 import io.github.hexalyse.wisprcheap.core.settings.InsertMethod
 import io.github.hexalyse.wisprcheap.core.settings.LlmOverride
 import io.github.hexalyse.wisprcheap.core.settings.LlmResolve
+import io.github.hexalyse.wisprcheap.core.settings.NumbersFormat
 import io.github.hexalyse.wisprcheap.core.settings.PriceOverride
 import io.github.hexalyse.wisprcheap.core.settings.Provider
 import io.github.hexalyse.wisprcheap.core.settings.Settings
 import io.github.hexalyse.wisprcheap.core.settings.ShowWhen
 import io.github.hexalyse.wisprcheap.core.settings.TranslationPairSetting
+import io.github.hexalyse.wisprcheap.core.settings.isScribeV3
 import io.github.hexalyse.wisprcheap.core.translate.Languages
 import io.github.hexalyse.wisprcheap.core.translate.TranslationPairs
 import kotlinx.coroutines.launch
@@ -152,6 +155,58 @@ private fun LazyListScope.keysPage(s: Settings, keys: ApiKeys) {
 
 // --- Speech-to-text ---
 
+/** Scribe v3 `secondary_language_codes`: a summary row that opens a searchable multi-select of languages. */
+@Composable
+private fun SecondaryLanguagesRow(selected: List<String>, supporting: String) {
+    var picking by remember { mutableStateOf(false) }
+    ClickRow(
+        "Secondary languages",
+        subtitle = (if (selected.isEmpty()) "None" else selected.joinToString(", ") { Languages.name(it) }) + "
+" + supporting,
+        onClick = { picking = true },
+    )
+    if (!picking) return
+    var filter by remember { mutableStateOf("") }
+    fun toggle(code: String) = update {
+        val el = it.transcription.elevenlabs
+        val next = if (code in el.secondaryLanguages) el.secondaryLanguages - code else el.secondaryLanguages + code
+        it.copy(transcription = it.transcription.copy(elevenlabs = el.copy(secondaryLanguages = next)))
+    }
+    AlertDialog(
+        onDismissRequest = { picking = false },
+        title = { Text("Secondary languages") },
+        text = {
+            Column {
+                OutlinedTextField(value = filter, onValueChange = { filter = it }, placeholder = { Text("Search") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                // Selected languages first, then the rest alphabetically.
+                val shown = Languages.all
+                    .filter { it.name.contains(filter, ignoreCase = true) || it.code.equals(filter.trim(), ignoreCase = true) }
+                    .sortedBy { it.code !in selected }
+                LazyColumn(Modifier.heightIn(max = 400.dp)) {
+                    items(shown, key = { it.code }) { lang ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().clickable { toggle(lang.code) },
+                        ) {
+                            Checkbox(checked = lang.code in selected, onCheckedChange = { toggle(lang.code) })
+                            Text("${lang.name} (${lang.code})")
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { picking = false }) { Text("Done") } },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    update { it.copy(transcription = it.transcription.copy(elevenlabs = it.transcription.elevenlabs.copy(secondaryLanguages = emptyList()))) }
+                },
+                enabled = selected.isNotEmpty(),
+            ) { Text("Clear") }
+        },
+    )
+}
+
 private fun <T> withCurrent(options: List<Pair<T, String>>, current: T): List<Pair<T, String>> =
     if (options.any { it.first == current }) options else options + (current to current.toString())
 
@@ -179,8 +234,24 @@ private fun LazyListScope.transcriptionPage(s: Settings) {
     item {
         SectionCard("ElevenLabs") {
             ChoiceRow(
-                "Model", t.elevenlabs.model, withCurrent(listOf("scribe_v2" to "scribe_v2", "scribe_v1" to "scribe_v1"), t.elevenlabs.model),
+                "Model", t.elevenlabs.model,
+                withCurrent(listOf("scribe_v3", "scribe_v2", "scribe_v1").map { it to it }, t.elevenlabs.model),
                 { m -> update { it.copy(transcription = it.transcription.copy(elevenlabs = it.transcription.elevenlabs.copy(model = m))) } },
+            )
+            val v3 = isScribeV3(t.elevenlabs.model)
+            ChoiceRow(
+                "Numbers", t.elevenlabs.numbersFormat,
+                listOf(NumbersFormat.DIGITS to "Digits (42)", NumbersFormat.WORDS to "Words (forty-two)", NumbersFormat.AUTO to "Auto (model decides)"),
+                { f -> update { it.copy(transcription = it.transcription.copy(elevenlabs = it.transcription.elevenlabs.copy(numbersFormat = f))) } },
+                supporting = if (v3) null else "Scribe v3 only",
+            )
+            SecondaryLanguagesRow(
+                t.elevenlabs.secondaryLanguages,
+                supporting = when {
+                    !v3 -> "Scribe v3 only"
+                    t.language == "auto" -> "Needs a spoken language (not auto-detect) or a translation pair's source language"
+                    else -> "For mixed-language speech, e.g. English terms in ${Languages.name(t.language)} sentences"
+                },
             )
             SwitchRow(
                 "Send the dictionary as keyterms", t.elevenlabs.keyterms,

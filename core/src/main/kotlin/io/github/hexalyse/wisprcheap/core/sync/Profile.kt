@@ -3,6 +3,7 @@ package io.github.hexalyse.wisprcheap.core.sync
 import io.github.hexalyse.wisprcheap.core.settings.ApiKeys
 import io.github.hexalyse.wisprcheap.core.settings.DictionaryEntry
 import io.github.hexalyse.wisprcheap.core.settings.LlmOverride
+import io.github.hexalyse.wisprcheap.core.settings.NumbersFormat
 import io.github.hexalyse.wisprcheap.core.settings.PriceOverride
 import io.github.hexalyse.wisprcheap.core.settings.Provider
 import io.github.hexalyse.wisprcheap.core.settings.Settings
@@ -55,6 +56,7 @@ object SyncProfile {
         "transcription.provider", "transcription.language", "transcription.timeoutMs",
         "transcription.elevenlabs.model", "transcription.elevenlabs.baseUrl",
         "transcription.elevenlabs.keyterms", "transcription.elevenlabs.noVerbatim",
+        "transcription.elevenlabs.numbersFormat", "transcription.elevenlabs.secondaryLanguages",
         "transcription.openai.model", "transcription.openai.baseUrl", "transcription.openai.prompt",
         "polish.enabled", "polish.baseUrl", "polish.model", "polish.reasoningEffort", "polish.temperature",
         "polish.timeoutMs", "polish.minWords", "polish.instructions",
@@ -112,6 +114,8 @@ object SyncProfile {
             "transcription.elevenlabs.baseUrl" -> JsonPrimitive(t.elevenlabs.baseUrl)
             "transcription.elevenlabs.keyterms" -> JsonPrimitive(t.elevenlabs.keyterms)
             "transcription.elevenlabs.noVerbatim" -> JsonPrimitive(t.elevenlabs.noVerbatim)
+            "transcription.elevenlabs.numbersFormat" -> JsonPrimitive(t.elevenlabs.numbersFormat.id)
+            "transcription.elevenlabs.secondaryLanguages" -> JsonArray(t.elevenlabs.secondaryLanguages.map(::JsonPrimitive))
             "transcription.openai.model" -> JsonPrimitive(t.openai.model)
             "transcription.openai.baseUrl" -> JsonPrimitive(t.openai.baseUrl)
             "transcription.openai.prompt" -> JsonPrimitive(t.openai.prompt)
@@ -241,6 +245,17 @@ object SyncProfile {
             "transcription.elevenlabs.baseUrl" -> s.copy(transcription = t.copy(elevenlabs = t.elevenlabs.copy(baseUrl = nonEmpty(v))))
             "transcription.elevenlabs.keyterms" -> s.copy(transcription = t.copy(elevenlabs = t.elevenlabs.copy(keyterms = bool())))
             "transcription.elevenlabs.noVerbatim" -> s.copy(transcription = t.copy(elevenlabs = t.elevenlabs.copy(noVerbatim = bool())))
+            "transcription.elevenlabs.numbersFormat" -> s.copy(
+                transcription = t.copy(
+                    elevenlabs = t.elevenlabs.copy(
+                        numbersFormat = NumbersFormat.entries.firstOrNull { it.id == v.string() }
+                            ?: throw IllegalArgumentException("expected auto, digits, or words"),
+                    ),
+                ),
+            )
+            "transcription.elevenlabs.secondaryLanguages" -> s.copy(
+                transcription = t.copy(elevenlabs = t.elevenlabs.copy(secondaryLanguages = secondaryLanguages(v))),
+            )
             "transcription.openai.model" -> s.copy(transcription = t.copy(openai = t.openai.copy(model = nonEmpty(v))))
             "transcription.openai.baseUrl" -> s.copy(transcription = t.copy(openai = t.openai.copy(baseUrl = nonEmpty(v))))
             "transcription.openai.prompt" -> s.copy(
@@ -265,6 +280,16 @@ object SyncProfile {
                 else -> s // a setting from a newer app version
             }
         }
+    }
+
+    /** Canonical, deduplicated language codes; "auto" and malformed codes are rejected (desktop `setting_problem`). */
+    private fun secondaryLanguages(v: JsonElement): List<String> {
+        val list = v as? JsonArray ?: throw IllegalArgumentException("expected a list of language codes")
+        return list.map { item ->
+            val code = item.string()?.trim()
+            code?.takeUnless { it.equals("auto", ignoreCase = true) }?.let(Languages::canonical)
+                ?: throw IllegalArgumentException("invalid language code")
+        }.distinct()
     }
 
     private fun canonicalPair(from: String?, to: String): Pair<String?, String>? {

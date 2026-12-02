@@ -356,7 +356,7 @@ class SyncEngineTest {
         val credsA = SyncCredentials(url, "wcs_a", dk)
         val first = engineA.run(credsA, SyncOptions())
         assertTrue(first.first)
-        assertEquals(28, first.pushed["setting"])
+        assertEquals(30, first.pushed["setting"])
         assertEquals(5, first.pushed["secret"])
         assertEquals(1, first.pushed["dict"])
         assertEquals(2, first.uploaded)

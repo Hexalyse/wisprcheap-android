@@ -665,9 +665,11 @@ stored separately (section 11). Keys mirror the desktop's `config.yaml` where th
 | `transcription.timeoutMs` | int >0 | 30000 | |
 | `transcription.elevenlabs.apiKey` | secret | – | |
 | `transcription.elevenlabs.baseUrl` | url | `https://api.elevenlabs.io` | Advanced |
-| `transcription.elevenlabs.model` | string | `scribe_v2` | |
+| `transcription.elevenlabs.model` | string | `scribe_v3` | |
 | `transcription.elevenlabs.keyterms` | bool | true | Sends the dictionary as keyterms (+$0.05/h) |
 | `transcription.elevenlabs.noVerbatim` | bool | false | Scribe removes filler words itself |
+| `transcription.elevenlabs.numbersFormat` | `digits` \| `words` \| `auto` | `digits` | Scribe v3 only |
+| `transcription.elevenlabs.secondaryLanguages` | codes | `[]` | Scribe v3 only; needs a primary language |
 | `transcription.openai.apiKey` | secret | – | |
 | `transcription.openai.baseUrl` | url | `https://api.openai.com/v1` | |
 | `transcription.openai.model` | string | `gpt-4o-transcribe` | or `gpt-4o-mini-transcribe`, `gpt-transcribe` |
@@ -1106,13 +1108,17 @@ Base URLs have one trailing `/` removed before paths are appended.
 
 ### B.1 ElevenLabs Scribe
 - `POST {baseUrl}/v1/speech-to-text`, header `xi-api-key: <key>`, `multipart/form-data`, fields **in order**:
-  - `model_id` = model (`scribe_v2`)
+  - `model_id` = model (`scribe_v3`)
   - `file` = raw PCM bytes (s16le, 16 kHz, mono), filename `audio.pcm`, type `application/octet-stream`
   - `file_format` = `pcm_s16le_16`
   - `tag_audio_events` = `false`
   - `timestamps_granularity` = `none`
   - `language_code` = language, only if not `auto`
   - `no_verbatim` = `true`, only if `noVerbatim`
+  - Scribe v3 models only (`scribe_v3`, `scribe_v3_*`; older models reject them):
+    - `numbers_format` = `digits` / `words`, omitted for `auto`
+    - `secondary_language_codes` = one repeated field per secondary language, minus the primary one,
+      only when `language_code` is sent (ElevenLabs returns HTTP 500 otherwise)
   - `keyterms` = one repeated field per term, only if `keyterms` is on
 - **Keyterm filter**: `utf16Len < 50` and at most 5 whitespace-separated words and none of
   `< > { } [ ] \`; at most 1 000 terms. Skipped terms are logged:
@@ -1162,12 +1168,13 @@ Base URLs have one trailing `/` removed before paths are appended.
 
 ---
 
-## Appendix C: pricing (desktop `src/pricing.rs`; USD, September 2026 list prices)
+## Appendix C: pricing (desktop `src/pricing.rs`; USD, December 2026 list prices)
 
 **Transcription**, per audio minute:
 
 | Model | $/min |
 |---|---|
+| `scribe_v3` | 0.20 / 60 |
 | `scribe_v2`, `scribe_v1` | 0.22 / 60 |
 | `gpt-4o-transcribe` | 0.006 |
 | `gpt-4o-mini-transcribe` | 0.003 |

@@ -2,7 +2,7 @@ package io.github.hexalyse.wisprcheap.core.pricing
 
 import io.github.hexalyse.wisprcheap.core.settings.PriceOverride
 
-/** Price estimates in USD (desktop `pricing.rs`, September 2026 list prices), with user overrides. */
+/** Price estimates in USD (desktop `pricing.rs`, December 2026 list prices), with user overrides. */
 class Pricing(private val overrides: Map<String, PriceOverride> = emptyMap()) {
     fun transcriptionPerMinute(model: String): Double? =
         overrides[model]?.perMinute ?: TRANSCRIPTION_PER_MINUTE[model]
@@ -39,6 +39,7 @@ class Pricing(private val overrides: Map<String, PriceOverride> = emptyMap()) {
         const val SCRIBE_KEYTERMS_PER_MINUTE = 0.05 / 60.0
 
         val TRANSCRIPTION_PER_MINUTE: Map<String, Double> = linkedMapOf(
+            "scribe_v3" to 0.20 / 60.0,
             "scribe_v2" to 0.22 / 60.0,
             "scribe_v1" to 0.22 / 60.0,
             "gpt-4o-transcribe" to 0.006,
