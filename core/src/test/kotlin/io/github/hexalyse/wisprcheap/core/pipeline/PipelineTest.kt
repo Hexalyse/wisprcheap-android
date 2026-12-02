@@ -84,7 +84,7 @@ class PipelineTest {
         assertEquals(100, e.polish.inputTokens)
         assertEquals(0.0000556, e.costUsd.transcription) // 1 s of scribe_v3 = 0.20/3600, rounded to 7 decimals
         assertEquals(0.0000125, e.costUsd.polish) // (100 × 0.1 + 5 × 0.5) / 1e6
-        assertEquals(0.0000736, e.costUsd.total)
+        assertEquals(0.0000681, e.costUsd.total)
         assertTrue(h.logs.any { it.startsWith("I Inserted (1.0s audio | stt ") && it.endsWith("~$0.00007) → com.whatsapp") }, "${h.logs}")
         assertTrue("D   raw:  hello world" in h.logs && "D   text: Hello world." in h.logs)
         assertEquals(PipelineEvent.Done("Hello world.", Delivered.INSERTED, retry = false, command = false), h.events.last())

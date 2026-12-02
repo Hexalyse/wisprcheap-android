@@ -161,8 +161,7 @@ private fun SecondaryLanguagesRow(selected: List<String>, supporting: String) {
     var picking by remember { mutableStateOf(false) }
     ClickRow(
         "Secondary languages",
-        subtitle = (if (selected.isEmpty()) "None" else selected.joinToString(", ") { Languages.name(it) }) + "
-" + supporting,
+        subtitle = (if (selected.isEmpty()) "None" else selected.joinToString(", ") { Languages.name(it) }) + "\n" + supporting,
         onClick = { picking = true },
     )
     if (!picking) return
