@@ -15,7 +15,7 @@ data class LogLine(val time: Long, val error: Boolean, val text: String)
 
 /**
  * The log shown in the app (last 3 000 lines) and written to `files/logs/wisprcheap.log`
- * (rotated to `.old` above 1 MB at startup). Same line format as the desktop.
+ * (rotated to `.old` above 1 MB). Same line format as the desktop.
  */
 class LogStore(dir: File) : PipelineLog {
     private val file = File(dir, "wisprcheap.log")
@@ -26,10 +26,17 @@ class LogStore(dir: File) : PipelineLog {
     val logFile: File get() = file
 
     init {
-        dir.mkdirs()
-        if (file.length() > 1_000_000) file.renameTo(File(dir, "wisprcheap.log.old"))
+        writer.execute { dir.mkdirs() }
         val now = SimpleDateFormat("M/d/yyyy, h:mm:ss a", Locale.US).format(Date())
-        writer.execute { runCatching { file.appendText("\n=== WisprCheap started $now (pid ${android.os.Process.myPid()}) ===\n") } }
+        write("\n=== WisprCheap started $now (pid ${android.os.Process.myPid()}) ===")
+    }
+
+    /** The accessibility service keeps the app running for weeks, so the size is checked at each line. */
+    private fun write(text: String) = writer.execute {
+        runCatching {
+            if (file.length() > 1_000_000) file.renameTo(File(file.path + ".old"))
+            file.appendText(text + "\n")
+        }
     }
 
     override fun info(message: String) = add(message, error = false, prefix = true)
@@ -38,17 +45,19 @@ class LogStore(dir: File) : PipelineLog {
 
     override fun detail(message: String) = add(message, error = false, prefix = false)
 
+    override fun dictated(message: String) = add(message, error = false, prefix = false, systemLog = false)
+
     @Synchronized
-    private fun add(message: String, error: Boolean, prefix: Boolean) {
+    private fun add(message: String, error: Boolean, prefix: Boolean, systemLog: Boolean = true) {
         val now = System.currentTimeMillis()
         val text = if (prefix) "[${TIME.format(Date(now))}] $message" else message
-        if (error) Log.e(TAG, text) else Log.i(TAG, text)
+        if (systemLog) Log.println(if (error) Log.ERROR else Log.INFO, TAG, text)
         for (line in text.lines()) {
             buffer.addLast(LogLine(now, error, line))
             if (buffer.size > MAX_LINES) buffer.removeFirst()
         }
         _lines.value = buffer.toList()
-        writer.execute { runCatching { file.appendText(text + "\n") } }
+        write(text)
     }
 
     @Synchronized

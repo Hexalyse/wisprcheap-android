@@ -12,7 +12,7 @@ import io.github.hexalyse.wisprcheap.core.history.Timestamps
 import io.github.hexalyse.wisprcheap.core.history.TranscriptionInfo
 import io.github.hexalyse.wisprcheap.core.history.round2
 import io.github.hexalyse.wisprcheap.core.history.round7
-import io.github.hexalyse.wisprcheap.core.http.NetworkException
+import io.github.hexalyse.wisprcheap.core.http.Http
 import io.github.hexalyse.wisprcheap.core.llm.ChatClient
 import io.github.hexalyse.wisprcheap.core.polish.Polisher
 import io.github.hexalyse.wisprcheap.core.pricing.Pricing
@@ -36,8 +36,8 @@ data class PipelineDeps(
 )
 
 /**
- * Processing of one recording (port of the desktop `jobs.rs`): checks, transcription (one retry on network
- * errors), cleanup or translation (raw text on any failure), delivery, history and logs.
+ * Processing of one recording (port of the desktop `jobs.rs`): checks, transcription, cleanup or translation (raw
+ * text on any failure), delivery, history and logs. Requests that fail for a temporary reason are sent again.
  */
 class Pipeline(
     private val settings: Settings,
@@ -48,6 +48,9 @@ class Pipeline(
 ) {
     private val log = deps.log
     private val dictionary = Dictionary.normalize(settings.dictionary)
+
+    /** With the history off, nothing the user said is written on the phone. */
+    private val logText = settings.history.enabled && settings.history.logDictatedText
     private val pricing = Pricing(settings.pricing.overrides)
     private val polisher: Polisher? = if (settings.polish.enabled) {
         Polisher(chat, LlmResolve.polish(settings, keys), settings.polish.instructions, dictionary)
@@ -55,8 +58,7 @@ class Pipeline(
         null
     }
     private val translationLlm = LlmResolve.translation(settings, keys)
-    private val commander: Commander? =
-        if (settings.command.enabled) Commander(chat, LlmResolve.command(settings, keys), dictionary) else null
+    private val commander = Commander(chat, LlmResolve.command(settings, keys), dictionary)
 
     suspend fun run(job: Job) = when (job) {
         is Job.Dictation -> dictation(job)
@@ -94,17 +96,32 @@ class Pipeline(
         durationSec = round2(Pcm.durationMs(job.pcm.size) / 1000.0),
         transcription = TranscriptionInfo(transcriber.provider.id, transcriber.model, 0, transcriber.keytermCount),
         app = if (settings.history.recordTargetApp) job.targetApp else null,
+        retry = if (job.retry) true else null,
     )
 
-    /** Transcribes with one retry on network errors/timeouts; fills the transcription fields of [entry]. */
+    /** Records a recording that gave no text and keeps its audio, so it can be retried. */
+    private suspend fun fail(job: Job, startedAt: Instant, entry: HistoryEntry, title: String, message: String) {
+        // The audio of a retry was already saved.
+        val audioFile = if (!job.retry && settings.history.saveFailedAudio) {
+            runCatching { deps.failedAudio.save(job.pcm, startedAt) }.getOrNull()
+        } else {
+            null
+        }
+        deps.history.add(roundCosts(entry.copy(error = message, audioFile = audioFile)))
+        log.error(
+            "$title: $message" + (audioFile?.let { "\n  Audio saved to $it" } ?: "") +
+                "\n  Use \"Retry\" in the app or in the notification to try again.",
+        )
+        val command = job as? Job.Command
+        deps.listener.onEvent(
+            PipelineEvent.RecordingFailed(message, job.pcm, audioFile, job.retry, command != null, command?.selection),
+        )
+    }
+
+    /** Transcribes (temporary failures are retried); fills the transcription fields of [entry]. */
     private suspend fun transcribe(pcm: ShortArray, entry: HistoryEntry, language: String?): Pair<String, HistoryEntry> {
         val t0 = System.nanoTime()
-        val raw = try {
-            transcriber.transcribe(pcm, language)
-        } catch (e: NetworkException) {
-            log.info("Transcription request failed, retrying once...")
-            transcriber.transcribe(pcm, language)
-        }
+        val raw = Http.withRetries("Transcription", retryTimeouts = true, log::info) { transcriber.transcribe(pcm, language) }
         return raw to entry.copy(
             transcription = entry.transcription.copy(ms = elapsedMs(t0)),
             raw = raw,
@@ -117,10 +134,7 @@ class Pipeline(
     private suspend fun dictation(job: Job.Dictation) {
         val startedAt = deps.clock()
         if (!usable(job.pcm)) return
-        var entry = newEntry(job, startedAt).copy(
-            retry = if (job.retry) true else null,
-            translation = job.translation?.id,
-        )
+        var entry = newEntry(job, startedAt).copy(translation = job.translation?.id)
         val translator = job.translation?.let(::translator)
 
         val raw: String
@@ -131,19 +145,7 @@ class Pipeline(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val message = e.message ?: e.toString()
-            val audioFile = if (!job.retry && settings.history.saveFailedAudio) {
-                runCatching { deps.failedAudio.save(job.pcm, startedAt) }.getOrNull()
-            } else {
-                null
-            }
-            deps.history.add(entry.copy(error = message, audioFile = audioFile))
-            log.error(
-                "Transcription failed: $message" + (audioFile?.let { "\n  Audio saved to $it" } ?: "") +
-                    "\n  Use \"Retry\" in the app or in the notification to try again.",
-            )
-            deps.listener.onEvent(PipelineEvent.TranscriptionFailed(message, job.pcm, audioFile, job.retry, false))
-            return
+            return fail(job, startedAt, entry, "Transcription failed", e.message ?: e.toString())
         }
 
         if (raw.isEmpty()) {
@@ -185,6 +187,7 @@ class Pipeline(
         val result = deliver(
             DeliveryRequest(
                 text, kind, smartSpacing = settings.output.smartSpacing, trailingSpace = settings.output.trailingSpace,
+                fieldApp = job.fieldApp,
             ),
         )
         entry = finish(entry.copy(delivered = result?.delivered, insertMethod = result?.method), text)
@@ -198,15 +201,15 @@ class Pipeline(
         }
         val llmLabel = if (translator != null) "translate to ${job.translation.to}" else "polish"
         log.info("$action (${timingSummary(entry, llmLabel)})" + (job.targetApp?.let { " → $it" } ?: ""))
-        if (settings.history.logDictatedText) {
-            if (text != raw) log.detail("  raw:  $raw")
-            log.detail("  text: $text")
+        if (logText) {
+            if (text != raw) log.dictated("  raw:  $raw")
+            log.dictated("  text: $text")
         }
         deps.listener.onEvent(PipelineEvent.Done(text, result?.delivered, job.retry, command = false))
     }
 
     private suspend fun command(job: Job.Command) {
-        val commander = commander ?: return
+        if (!settings.command.enabled && !job.retry) return
         val startedAt = deps.clock()
         if (!usable(job.pcm)) return
         deps.listener.onEvent(PipelineEvent.Busy("Running command..."))
@@ -220,11 +223,7 @@ class Pipeline(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val message = e.message ?: e.toString()
-            deps.history.add(entry.copy(error = message))
-            log.error("Command: transcription failed: $message")
-            deps.listener.onEvent(PipelineEvent.CommandFailed("Transcription failed: $message"))
-            return
+            return fail(job, startedAt, entry, "Command failed", "Transcription failed: ${e.message ?: e}")
         }
 
         if (instruction.isEmpty()) {
@@ -247,25 +246,29 @@ class Pipeline(
             throw e
         } catch (e: Exception) {
             val message = e.message ?: e.toString()
-            deps.history.add(roundCosts(entry.copy(polish = info.copy(ms = elapsedMs(t1), error = message), error = message)))
-            log.error("$message\n  instruction: $instruction")
-            deps.listener.onEvent(PipelineEvent.CommandFailed(message))
+            fail(job, startedAt, entry.copy(polish = info.copy(ms = elapsedMs(t1), error = message)), "Command failed", message)
+            if (logText) log.dictated("  instruction: $instruction")
             return
         }
         entry = entry.copy(polish = info.copy(ms = elapsedMs(t1)))
 
-        val result = deliver(DeliveryRequest(text, DeliveryKind.COMMAND, selection = job.selection))
+        val kind = if (job.retry) DeliveryKind.CLIPBOARD_ONLY else DeliveryKind.COMMAND
+        val result = deliver(DeliveryRequest(text, kind, selection = job.selection, fieldApp = job.fieldApp))
         entry = finish(entry.copy(delivered = result?.delivered, insertMethod = result?.method), text)
         deps.history.add(entry)
 
         val target = job.selection?.let { "replaced the selection (${it.text.length} chars)" } ?: "inserted at the cursor"
-        val what = if (result?.delivered == Delivered.INSERTED || result?.delivered == Delivered.PASTED) target else "result copied"
-        log.info("Command $what (${timingSummary(entry, "llm")})")
-        if (settings.history.logDictatedText) {
-            log.detail("  instruction: $instruction")
-            log.detail("  result:      ${if (text.length > 300) text.take(300) + "..." else text}")
+        val what = when {
+            job.retry -> "retry succeeded, copied to the clipboard"
+            result?.delivered == Delivered.INSERTED || result?.delivered == Delivered.PASTED -> target
+            else -> "result copied"
         }
-        deps.listener.onEvent(PipelineEvent.Done(text, result?.delivered, retry = false, command = true))
+        log.info("Command $what (${timingSummary(entry, "llm")})")
+        if (logText) {
+            log.dictated("  instruction: $instruction")
+            log.dictated("  result:      ${if (text.length > 300) text.take(300) + "..." else text}")
+        }
+        deps.listener.onEvent(PipelineEvent.Done(text, result?.delivered, job.retry, command = true))
     }
 
     private suspend fun deliver(request: DeliveryRequest): DeliveryResult? = try {

@@ -120,11 +120,16 @@ private class FakeServer : Dispatcher() {
 }
 
 private class MemoryHost(override var settings: Settings, override var keys: ApiKeys = ApiKeys()) : SyncHost {
-    override var history: List<HistoryEntry> = emptyList()
+    var history: List<HistoryEntry> = emptyList()
     var state = SyncState()
     var writes = 0
     var failHistory = false
     var failWrite = false
+
+    override suspend fun historyIds() = history.mapNotNull { it.id }.toSet()
+
+    override suspend fun ownHistory(device: String, skip: Set<String>) =
+        history.filter { (it.device == null || it.device == device) && (it.id ?: legacyEntryId(device, it.ts)) !in skip }
 
     override suspend fun write(settings: Settings, keys: ApiKeys) {
         if (failWrite) throw IOException("profile write interrupted")
@@ -408,6 +413,8 @@ class SyncEngineTest {
     @Test
     fun clockSkewKeepsHistoryAndSettingsPendingAndRecoversOnceClockIsFixed() = runTest {
         val (host, _, creds) = ready()
+        host.settings = host.settings.copy(dictionary = listOf(DictionaryEntry("Kubernetes")))
+        SyncEngine(http, host).run(creds, SyncOptions())
         val entryId = "c2c4d9f1-8a3b-4c6e-9f1a-3b5c7d9e1f2a"
         val item = entry(6, id = entryId)
         host.history = listOf(item)
@@ -420,12 +427,19 @@ class SyncEngineTest {
         assertTrue(skewed.pending >= 2, "both setting and history must stay pending: $skewed")
         assertTrue(entryId !in host.state.uploaded)
 
+        // A term deleted meanwhile must not come back either.
+        host.settings = host.settings.copy(dictionary = emptyList())
+        engine.run(creds, SyncOptions())
+        assertTrue(fake.records.values.any { it.kind == "dict" && !it.deleted }, "the server refused the deletion")
+
         // Fixing the phone clock lets both the setting and the history entry upload exactly once.
         offsetMs = 0L
         val recovered = engine.run(creds, SyncOptions())
         assertEquals(0, recovered.pending, recovered.toString())
         assertEquals(1, recovered.uploaded)
         assertEquals(1, recovered.pushed["setting"])
+        assertEquals(1, recovered.pushed["dict"])
+        assertTrue(fake.records.values.single { it.kind == "dict" }.deleted)
         assertTrue(entryId in host.state.uploaded)
         assertTrue("history/$entryId" in fake.records)
 

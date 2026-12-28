@@ -7,6 +7,9 @@ import android.os.Looper
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 import io.github.hexalyse.wisprcheap.core.history.Delivered
+import io.github.hexalyse.wisprcheap.core.insert.FieldView
+import io.github.hexalyse.wisprcheap.core.insert.InsertCheck
+import io.github.hexalyse.wisprcheap.core.insert.InsertCheck.Outcome
 import io.github.hexalyse.wisprcheap.core.insert.TextSplice
 import io.github.hexalyse.wisprcheap.core.pipeline.CapturedSelection
 import io.github.hexalyse.wisprcheap.core.pipeline.Delivery
@@ -21,7 +24,8 @@ import kotlinx.coroutines.withContext
 
 /**
  * Inserts text in the focused field (PLAN.md section 8): accessibility input connection `commitText`, then
- * `ACTION_SET_TEXT`, then clipboard + paste, then clipboard only. Every step is verified before trying the next.
+ * `ACTION_SET_TEXT`, then clipboard + paste, then clipboard only. The next one is only tried when the field is still
+ * exactly the same after the previous one ([InsertCheck]), so that the text is never inserted twice.
  */
 class TextInserter(private val service: WisprAccessibilityService, private val graph: AppGraph) : Delivery {
     private val main = Handler(Looper.getMainLooper())
@@ -65,6 +69,11 @@ class TextInserter(private val service: WisprAccessibilityService, private val g
             return clipboard(req.text)
         }
         val pkg = targetPackage(node)
+        if (!InsertCheck.isRightApp(req.fieldApp, pkg)) {
+            graph.log.info("Recorded in ${req.fieldApp}, but $pkg is in front now: not inserted there.")
+            toast("You switched to another app: copied to the clipboard")
+            return clipboard(req.text)
+        }
         val selection = req.selection
         if (req.kind == DeliveryKind.COMMAND && selection != null) {
             return replaceSelection(selection, req.text, ic, node, settings.output.insertMethod, settings.output.perApp[pkg])
@@ -72,14 +81,15 @@ class TextInserter(private val service: WisprAccessibilityService, private val g
 
         val text = if (req.kind == DeliveryKind.DICTATION) spaced(req, ic, node) else req.text
         val methods = order(settings.output.insertMethod, settings.output.perApp[pkg])
-        val nodeLengthBefore = node?.let { if (it.isShowingHintText) 0 else it.text?.length ?: 0 }
+        val before = view(ic, node)
         for ((i, method) in methods.withIndex()) {
-            if (i > 0 && alreadyThere(text, node, nodeLengthBefore)) {
+            // A slow app may have applied the previous one in the meantime.
+            if (i > 0 && InsertCheck.outcome(before, view(ic, node)) == Outcome.INSERTED) {
                 return success(methods[i - 1], pkg, methods.first(), settings.output.insertMethod)
             }
             val ok = runCatching {
                 when (method) {
-                    InsertMethod.INPUT_CONNECTION -> viaInputConnection(text, ic)
+                    InsertMethod.INPUT_CONNECTION -> viaInputConnection(text, node, ic)
                     InsertMethod.SET_TEXT -> viaSetText(text, node, ic)
                     InsertMethod.PASTE -> viaPaste(text, node, ic, settings.output.hideClipboardPreview)
                     else -> false
@@ -153,34 +163,45 @@ class TextInserter(private val service: WisprAccessibilityService, private val g
         return TextSplice.forDictation(req.text, before, after, known, req.smartSpacing, req.trailingSpace)
     }
 
-    private fun textBeforeCursor(ic: InputMethod.AccessibilityInputConnection?, length: Int): String? {
-        val st = ic?.let { runCatching { it.getSurroundingText(length, 0, 0) }.getOrNull() } ?: return null
-        return st.text.subSequence(0, st.selectionStart.coerceIn(0, st.text.length)).toString()
+    /** What the field contains now. */
+    private fun view(ic: InputMethod.AccessibilityInputConnection?, node: AccessibilityNodeInfo?): FieldView {
+        val st = ic?.let { runCatching { it.getSurroundingText(200, 0, 0) }.getOrNull() }
+        val start = st?.selectionStart?.coerceIn(0, st.text.length)
+        val refreshed = node?.takeIf { runCatching { it.refresh() }.getOrDefault(false) }
+        return FieldView(
+            beforeCursor = start?.let { st.text.subSequence(0, it).toString() },
+            cursor = if (start != null && st.offset >= 0) st.offset + start else null,
+            text = refreshed?.let { if (it.isShowingHintText) "" else it.text?.toString() },
+        )
     }
 
-    /** Polls until [check] is true (the app may apply the change asynchronously). */
-    private fun eventually(check: () -> Boolean?): Boolean? {
-        var last: Boolean? = null
-        repeat(6) { i ->
-            if (i > 0) Thread.sleep(60)
-            last = check()
-            if (last == true) return true
+    /**
+     * Whether the insertion that was just made worked, given the field [before] it. The app may apply it late: wait
+     * up to about a second before concluding that it did nothing. When the field can't be read, trust it.
+     */
+    private fun inserted(before: FieldView, node: AccessibilityNodeInfo?, ic: InputMethod.AccessibilityInputConnection?): Boolean {
+        if (before.isUnreadable) return true
+        var outcome = Outcome.UNKNOWN
+        repeat(15) { i ->
+            if (i > 0) Thread.sleep(75)
+            outcome = InsertCheck.outcome(before, view(ic, node))
+            if (outcome == Outcome.INSERTED) return true
         }
-        return last
+        return outcome != Outcome.UNCHANGED
     }
 
-    private fun viaInputConnection(text: String, ic: InputMethod.AccessibilityInputConnection?): Boolean {
+    private fun viaInputConnection(text: String, node: AccessibilityNodeInfo?, ic: InputMethod.AccessibilityInputConnection?): Boolean {
         ic ?: return false
-        val before = textBeforeCursor(ic, text.length + 1)
+        val before = view(ic, node)
         ic.commitText(text, 1, null)
-        val verified = eventually { textBeforeCursor(ic, text.length + 1)?.endsWith(text) }
-        // Editors that don't report their text: trust the commit rather than inserting twice.
-        return verified ?: (before == null)
+        return inserted(before, node, ic)
     }
 
     private fun viaSetText(text: String, node: AccessibilityNodeInfo?, ic: InputMethod.AccessibilityInputConnection?): Boolean {
         node ?: return false
-        val current = if (node.isShowingHintText) "" else node.text?.toString() ?: ""
+        val before = view(ic, node)
+        // This replaces the whole text: never do it without knowing what's there.
+        val current = before.text ?: return false
         var s = node.textSelectionStart
         var e = node.textSelectionEnd
         if (s < 0 || e < 0 || s > current.length || e > current.length) {
@@ -200,10 +221,7 @@ class TextInserter(private val service: WisprAccessibilityService, private val g
                 putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, cursor)
             },
         )
-        val verified = eventually {
-            runCatching { node.refresh() }
-            node.text?.toString()?.contains(text.trim())
-        } == true
+        val verified = inserted(before, node, ic)
         if (verified) {
             runCatching { node.refresh() }
             if (node.textSelectionStart != cursor) runCatching { ic?.setSelection(cursor, cursor) }
@@ -213,24 +231,13 @@ class TextInserter(private val service: WisprAccessibilityService, private val g
 
     private fun viaPaste(text: String, node: AccessibilityNodeInfo?, ic: InputMethod.AccessibilityInputConnection?, sensitive: Boolean): Boolean {
         Clipboard.set(service, text, sensitive)
+        val before = view(ic, node)
         val pasted = when {
             node != null -> node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
             ic != null -> runCatching { ic.performContextMenuAction(android.R.id.paste) }.isSuccess
             else -> false
         }
-        if (!pasted) return false
-        return eventually {
-            textBeforeCursor(ic, text.length + 1)?.endsWith(text)
-                ?: node?.let { runCatching { it.refresh() }; it.text?.toString()?.contains(text.trim()) }
-        } == true
-    }
-
-    /** True when a previous step inserted the text after all (verification missed it): avoids inserting twice. */
-    private fun alreadyThere(text: String, node: AccessibilityNodeInfo?, lengthBefore: Int?): Boolean {
-        node ?: return false
-        runCatching { node.refresh() }
-        val now = node.text?.toString() ?: return false
-        return lengthBefore != null && now.length >= lengthBefore + text.trim().length && now.contains(text.trim())
+        return pasted && inserted(before, node, ic)
     }
 
     /** Command result: replaces the selection captured at the start of the recording, if it's still there. */
@@ -276,9 +283,8 @@ class TextInserter(private val service: WisprAccessibilityService, private val g
                                 ok
                             }
                             if (selectedAgain) {
-                                ic.commitText(text, 1, null)
-                                val verified = eventually { textBeforeCursor(ic, text.length + 1)?.endsWith(text) }
-                                if (verified != false) {
+                                // An answer identical to the selection changes nothing but the cursor.
+                                if (viaInputConnection(text, node, ic) || text == sel.text) {
                                     return DeliveryResult(Delivered.INSERTED, "inputConnection")
                                 }
                             }
@@ -309,7 +315,8 @@ class TextInserter(private val service: WisprAccessibilityService, private val g
                     }
                 }
                 InsertMethod.PASTE -> {
-                    if (viaPaste(text, node, ic, graph.settings.current.output.hideClipboardPreview)) {
+                    // Pasting replaces whatever is selected now.
+                    if (captureSelection()?.text == sel.text && viaPaste(text, node, ic, graph.settings.current.output.hideClipboardPreview)) {
                         return DeliveryResult(Delivered.PASTED, "paste")
                     }
                 }

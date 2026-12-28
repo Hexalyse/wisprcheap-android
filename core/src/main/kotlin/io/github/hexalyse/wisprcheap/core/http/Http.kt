@@ -1,6 +1,7 @@
 package io.github.hexalyse.wisprcheap.core.http
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -19,14 +20,30 @@ import kotlin.coroutines.resumeWithException
 /** An API call failed; the message is shown to the user and stored in the history. */
 open class ApiException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
-/** No HTTP response arrived (connection problem or timeout): worth one retry for transcription. */
-class NetworkException(message: String, cause: Throwable? = null) : ApiException(message, cause)
+/** No complete HTTP response arrived (connection problem or [timeout]). */
+class NetworkException(message: String, cause: Throwable? = null, val timeout: Boolean = false) : ApiException(message, cause)
 
 /** The server answered with a non-2xx status. */
-class HttpStatusException(val code: Int, message: String) : ApiException(message)
+class HttpStatusException(
+    val code: Int,
+    message: String,
+    /** The error may go away by itself (overloaded server, too many requests). */
+    val temporary: Boolean = false,
+    /** How long the server asks to wait. */
+    val retryAfterMs: Long? = null,
+) : ApiException(message)
 
 object Http {
     const val TIMEOUT_MESSAGE = "The operation was aborted due to timeout"
+
+    /** Pauses before the second and third attempts, unless the server says when to come back. */
+    private val RETRY_DELAYS_MS = longArrayOf(400, 1200)
+
+    /** The user is waiting: when the server asks for a longer pause, give up instead. */
+    private const val MAX_RETRY_AFTER_MS = 5_000L
+
+    /** 429 also means "no credit left", which waiting doesn't fix. */
+    private val OUT_OF_CREDIT = listOf("insufficient_quota", "quota_exceeded")
 
     /**
      * Shared client (keeps connections alive between dictations). Only the per-call timeout applies, so a slow
@@ -67,10 +84,47 @@ object Http {
                 } catch (e: IOException) {
                     throw networkError(e)
                 }
-                if (!r.isSuccessful) throw HttpStatusException(r.code, "$label: ${statusMessage(r.code, r.message, body)}")
+                if (!r.isSuccessful) {
+                    throw HttpStatusException(
+                        r.code,
+                        "$label: ${statusMessage(r.code, r.message, body)}",
+                        temporary = (r.code == 408 || r.code == 425 || r.code == 429 || r.code >= 500) &&
+                            OUT_OF_CREDIT.none { it in body },
+                        retryAfterMs = r.header("Retry-After")?.trim()?.toLongOrNull()?.coerceIn(0, 86_400)?.times(1000),
+                    )
+                }
                 body
             }
         }
+
+    /**
+     * Runs [request] up to three times when it fails for a reason that may be temporary: connection problems, an
+     * overloaded server, too many requests (same rules as the desktop `with_retries`). After a timeout the user
+     * already waited for the whole of it: it's tried once more only with [retryTimeouts].
+     */
+    suspend fun <T> withRetries(what: String, retryTimeouts: Boolean, log: (String) -> Unit, request: suspend () -> T): T {
+        var attempt = 1
+        while (true) {
+            try {
+                return request()
+            } catch (e: ApiException) {
+                val wait = retryDelayMs(e, attempt, retryTimeouts) ?: throw e
+                log("$what failed, trying again... (${e.message})")
+                delay(wait)
+                attempt++
+            }
+        }
+    }
+
+    /** The pause before sending the request again, or null to give up. [attempt]: how many failed so far. */
+    internal fun retryDelayMs(e: ApiException, attempt: Int, retryTimeouts: Boolean): Long? {
+        val delay = RETRY_DELAYS_MS.getOrNull(attempt - 1) ?: return null
+        return when (e) {
+            is NetworkException -> delay.takeIf { !e.timeout || (retryTimeouts && attempt == 1) }
+            is HttpStatusException -> maxOf(delay, e.retryAfterMs ?: 0).takeIf { e.temporary && it <= MAX_RETRY_AFTER_MS }
+            else -> null
+        }
+    }
 
     /** "HTTP 401 Unauthorized: <first 500 chars of the body>". */
     fun statusMessage(code: Int, reason: String, body: String): String {
@@ -83,7 +137,7 @@ object Http {
 
     fun networkError(e: IOException): NetworkException =
         if (e is InterruptedIOException) {
-            NetworkException(TIMEOUT_MESSAGE, e)
+            NetworkException(TIMEOUT_MESSAGE, e, timeout = true)
         } else {
             NetworkException(describe(e), e)
         }

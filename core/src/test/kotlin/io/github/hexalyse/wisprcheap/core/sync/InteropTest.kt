@@ -31,13 +31,18 @@ class InteropTest {
         val host = object : SyncHost {
             override var settings = Settings(dictionary = listOf(DictionaryEntry("Bun")))
             override var keys = ApiKeys()
-            override var history = listOf(
+            var history = listOf(
                 HistoryEntry(
                     ts = Timestamps.iso(Instant.now()), id = UUID.randomUUID().toString(), durationSec = 4.0,
                     transcription = TranscriptionInfo("elevenlabs", "scribe_v2", 700, 2), raw = "hello from android",
                     text = "Hello from Android.", words = 3, costUsd = Costs(0.0003, null, 0.0003),
                 ),
             )
+
+            override suspend fun historyIds() = history.mapNotNull { it.id }.toSet()
+
+            override suspend fun ownHistory(device: String, skip: Set<String>) =
+                history.filter { (it.device == null || it.device == device) && it.id !in skip }
 
             override suspend fun write(settings: Settings, keys: ApiKeys) {
                 this.settings = settings

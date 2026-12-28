@@ -24,6 +24,7 @@ import kotlin.math.abs
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -41,7 +42,7 @@ class PipelineTest {
     fun dictationTranscribesCleansUpAndInserts() {
         h.stt(" hello world ")
         h.chatReply("Hello world.", input = 100, output = 5)
-        dictate()
+        dictate(settings = h.settings { it.copy(history = it.history.copy(logDictatedText = true)) })
 
         val stt = h.take()
         assertEquals("/v1/speech-to-text", stt.url.encodedPath)
@@ -86,7 +87,7 @@ class PipelineTest {
         assertEquals(0.0000125, e.costUsd.polish) // (100 × 0.1 + 5 × 0.5) / 1e6
         assertEquals(0.0000681, e.costUsd.total)
         assertTrue(h.logs.any { it.startsWith("I Inserted (1.0s audio | stt ") && it.endsWith("~$0.00007) → com.whatsapp") }, "${h.logs}")
-        assertTrue("D   raw:  hello world" in h.logs && "D   text: Hello world." in h.logs)
+        assertTrue("T   raw:  hello world" in h.logs && "T   text: Hello world." in h.logs)
         assertEquals(PipelineEvent.Done("Hello world.", Delivered.INSERTED, retry = false, command = false), h.events.last())
     }
 
@@ -138,17 +139,18 @@ class PipelineTest {
         h.stt("second try")
         h.chatReply("Second try.")
         dictate(settings = h.settings { it.copy(transcription = it.transcription.copy(timeoutMs = 300)) })
-        assertTrue("I Transcription request failed, retrying once..." in h.logs)
+        assertTrue("I Transcription failed, trying again... (${Http.TIMEOUT_MESSAGE})" in h.logs, "${h.logs}")
         assertEquals("second try", h.history.single().raw)
         assertEquals("Second try.", h.delivered.single().text)
     }
 
     @Test
-    fun aDroppedConnectionIsRetriedOnceThenFails() {
-        repeat(2) { h.server.enqueue(MockResponse.Builder().onRequestStart(SocketEffect.CloseSocket()).build()) }
+    fun aDroppedConnectionIsRetriedTwiceThenFails() {
+        repeat(3) { h.server.enqueue(MockResponse.Builder().onRequestStart(SocketEffect.CloseSocket()).build()) }
         dictate()
-        assertTrue("I Transcription request failed, retrying once..." in h.logs, "${h.logs}")
-        val failed = assertIs<PipelineEvent.TranscriptionFailed>(h.events.last())
+        assertEquals(2, h.logs.count { it.startsWith("I Transcription failed, trying again...") }, "${h.logs}")
+        val failed = assertIs<PipelineEvent.RecordingFailed>(h.events.last())
+        assertFalse(failed.command)
         assertTrue(failed.message.startsWith("error sending request"), failed.message)
         assertEquals("/data/recordings/failed.wav", failed.audioFile)
         assertEquals(1, h.savedAudio.size)
@@ -162,17 +164,28 @@ class PipelineTest {
     fun aMalformedResponseIsNotRetried() {
         h.server.enqueue(MockResponse.Builder().onRequestStart(SocketEffect.ShutdownConnection).build()) // empty 200 body
         dictate()
-        assertTrue("I Transcription request failed, retrying once..." !in h.logs)
-        val failed = assertIs<PipelineEvent.TranscriptionFailed>(h.events.last())
+        assertTrue(h.logs.none { "trying again" in it })
+        val failed = assertIs<PipelineEvent.RecordingFailed>(h.events.last())
         assertTrue(failed.message.startsWith("error decoding response body"), failed.message)
     }
 
     @Test
-    fun httpErrorsAreNotRetried() {
+    fun anOverloadedServerIsRetried() {
+        h.json("busy", code = 503)
+        h.stt("hello")
+        h.json("slow down", code = 429)
+        h.chatReply("Hello.")
+        dictate()
+        assertEquals("Hello.", h.delivered.single().text)
+        assertNull(h.history.single().polish!!.error)
+    }
+
+    @Test
+    fun lastingHttpErrorsAreNotRetried() {
         h.json("""{"detail":"invalid api key"}""", code = 401)
         dictate()
         assertEquals(1, h.server.requestCount)
-        val failed = assertIs<PipelineEvent.TranscriptionFailed>(h.events.last())
+        val failed = assertIs<PipelineEvent.RecordingFailed>(h.events.last())
         assertTrue(failed.message.startsWith("ElevenLabs: HTTP 401 "), failed.message)
         assertTrue(failed.message.endsWith(": {\"detail\":\"invalid api key\"}"), failed.message)
         assertTrue(h.logs.any { it.startsWith("E Transcription failed: ElevenLabs: HTTP 401") })
@@ -181,7 +194,7 @@ class PipelineTest {
     @Test
     fun cleanupFailureFallsBackToTheRawText() {
         h.stt("hello world")
-        h.json("""{"error":"overloaded"}""", code = 500)
+        repeat(3) { h.json("""{"error":"overloaded"}""", code = 500) }
         dictate()
         assertEquals("hello world", h.delivered.single().text)
         val e = h.history.single()
@@ -189,6 +202,41 @@ class PipelineTest {
         assertNull(e.costUsd.polish)
         assertEquals(e.costUsd.transcription, e.costUsd.total)
         assertTrue(h.logs.any { it.startsWith("E Polish: HTTP 500") && it.endsWith("Using the raw transcript.") })
+    }
+
+    @Test
+    fun aCutOffAnswerFallsBackToTheRawText() {
+        h.stt("hello world")
+        h.json("""{"choices":[{"finish_reason":"length","message":{"content":"Hello"}}]}""")
+        dictate()
+        assertEquals("hello world", h.delivered.single().text)
+        assertEquals("Polish: the answer was cut off (the model's length limit)", h.history.single().polish!!.error)
+    }
+
+    @Test
+    fun theDictatedTextIsOnlyLoggedWhenAsked() {
+        h.stt("my secret")
+        h.chatReply("My secret.")
+        dictate()
+        h.stt("my secret")
+        h.json("{}", code = 400)
+        val settings = h.settings()
+        runBlocking { h.pipeline(settings).run(Job.Command(speech(), settings, selection = CapturedSelection("my secret", 0, 9))) }
+        // Asked, but the history is off: nothing must be written on the phone.
+        h.stt("my secret")
+        h.chatReply("My secret.")
+        dictate(settings = h.settings { it.copy(history = it.history.copy(enabled = false, logDictatedText = true)) })
+        assertTrue(h.logs.none { "secret" in it.lowercase() }, "${h.logs}")
+        assertEquals("My secret.", h.history.first().text)
+    }
+
+    @Test
+    fun theTextIsOnlyForTheFieldWhereTheRecordingStarted() {
+        h.stt("hello")
+        h.chatReply("Hello.")
+        val settings = h.settings()
+        runBlocking { h.pipeline(settings).run(Job.Dictation(speech(), settings, fieldApp = "com.whatsapp")) }
+        assertEquals("com.whatsapp", h.delivered.single().fieldApp)
     }
 
     @Test
@@ -236,7 +284,7 @@ class PipelineTest {
             it.copy(translation = it.translation.copy(pairs = listOf(TranslationPairSetting(null, "en")), active = "auto>en"))
         }
         h.stt("bonjour")
-        h.json("{}", code = 503)
+        repeat(3) { h.json("{}", code = 503) }
         runBlocking {
             h.pipeline(settings).run(Job.Dictation(speech(), settings, translation = TranslationPairs.active(settings.translation)))
         }
@@ -307,7 +355,7 @@ class PipelineTest {
     fun commandReplacesTheSelection() {
         h.stt("make it formal")
         h.chatReply("```\nGood evening.\n```", input = 200, output = 10)
-        val settings = h.settings()
+        val settings = h.settings { it.copy(history = it.history.copy(logDictatedText = true)) }
         val selection = CapturedSelection("hey", 0, 3)
         runBlocking { h.pipeline(settings).run(Job.Command(speech(), settings, "com.google.android.gm", selection)) }
         h.take()
@@ -325,7 +373,7 @@ class PipelineTest {
         assertTrue(abs(e.costUsd.polish!! - 0.000025) < 1e-12)
         assertEquals(PipelineEvent.Busy("Running command..."), h.events.first())
         assertTrue(h.logs.any { it.startsWith("I Command replaced the selection (3 chars) (") }, "${h.logs}")
-        assertTrue("D   instruction: make it formal" in h.logs)
+        assertTrue("T   instruction: make it formal" in h.logs)
     }
 
     @Test
@@ -336,11 +384,35 @@ class PipelineTest {
         runBlocking { h.pipeline(settings).run(Job.Command(speech(), settings)) }
         assertTrue("language_code" to "de" in formFields(h.take()))
         assertTrue(h.delivered.isEmpty())
-        assertEquals(PipelineEvent.CommandFailed("Command: empty response"), h.events.last())
+        assertEquals("Command: empty response", assertIs<PipelineEvent.RecordingFailed>(h.events.last()).message)
         val e = h.history.single()
         assertEquals("Command: empty response", e.error)
         assertEquals("Command: empty response", e.polish!!.error)
         assertNull(e.selection)
+    }
+
+    @Test
+    fun aFailedCommandCanBeRetriedLikeADictation() {
+        val settings = h.settings()
+        val selection = CapturedSelection("hey", 0, 3)
+        h.stt("make it formal")
+        h.json("{}", code = 400)
+        runBlocking { h.pipeline(settings).run(Job.Command(speech(), settings, "com.whatsapp", selection)) }
+        val failed = assertIs<PipelineEvent.RecordingFailed>(h.events.last())
+        assertTrue(failed.command && failed.selection == selection)
+        assertEquals("/data/recordings/failed.wav", failed.audioFile)
+        assertEquals("/data/recordings/failed.wav", h.history.single().audioFile)
+        assertTrue(h.delivered.isEmpty())
+
+        h.stt("make it formal")
+        h.chatReply("Good evening.")
+        h.deliveryResult = { DeliveryResult(Delivered.CLIPBOARD, "clipboard") }
+        runBlocking { h.pipeline(settings).run(Job.Command(failed.pcm, settings, selection = failed.selection, retry = true)) }
+        assertEquals("Good evening." to DeliveryKind.CLIPBOARD_ONLY, h.delivered.single().let { it.text to it.kind })
+        assertEquals(1, h.savedAudio.size)
+        assertEquals(true, h.history.last().retry)
+        assertEquals("hey", h.history.last().selection)
+        assertEquals(PipelineEvent.Done("Good evening.", Delivered.CLIPBOARD, retry = true, command = true), h.events.last())
     }
 
     @Test

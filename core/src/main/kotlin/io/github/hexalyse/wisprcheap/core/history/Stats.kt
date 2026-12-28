@@ -42,30 +42,39 @@ object Stats {
 
     /** Newest month first. */
     fun byMonth(entries: List<HistoryEntry>, zone: ZoneId): List<MonthStats> =
-        entries.filter { it.isSuccess }
-            .groupBy { monthKey(it.ts, zone) ?: "unknown" }
-            .map { (month, list) ->
-                MonthStats(
-                    month = month,
-                    dictations = list.count { !it.isCommand },
-                    commands = list.count { it.isCommand },
-                    words = list.sumOf { it.words },
-                    audioMinutes = list.sumOf { it.durationSec } / 60.0,
-                    transcribeUsd = list.sumOf { it.costUsd.transcription ?: 0.0 },
-                    polishUsd = list.sumOf { it.costUsd.polish ?: 0.0 },
-                    totalUsd = list.sumOf { it.costUsd.total ?: it.costUsd.transcription ?: 0.0 },
-                    unknownPrice = list.count {
-                        it.costUsd.transcription == null || (it.polish != null && it.polish.error == null && it.costUsd.polish == null)
-                    },
-                )
-            }
-            .sortedByDescending { it.month }
+        MonthlyStats(zone).also { entries.forEach(it::add) }.build()
 
     /** "September" for "2026-09". */
     fun monthName(month: String, locale: Locale = Locale.ENGLISH): String {
         val m = month.substringAfter('-').toIntOrNull() ?: return month
         return java.time.Month.of(m).getDisplayName(TextStyle.FULL, locale)
     }
+}
+
+/** Adds up the entries of each month one by one, so they don't have to be in memory together. */
+class MonthlyStats(private val zone: ZoneId) {
+    private val months = HashMap<String, MonthStats>()
+
+    fun add(e: HistoryEntry) {
+        if (!e.isSuccess) return
+        val month = Stats.monthKey(e.ts, zone) ?: "unknown"
+        val m = months[month] ?: MonthStats(month, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0)
+        val c = e.costUsd
+        val unknownPrice = c.transcription == null || (e.polish != null && e.polish.error == null && c.polish == null)
+        months[month] = m.copy(
+            dictations = m.dictations + if (e.isCommand) 0 else 1,
+            commands = m.commands + if (e.isCommand) 1 else 0,
+            words = m.words + e.words,
+            audioMinutes = m.audioMinutes + e.durationSec / 60.0,
+            transcribeUsd = m.transcribeUsd + (c.transcription ?: 0.0),
+            polishUsd = m.polishUsd + (c.polish ?: 0.0),
+            totalUsd = m.totalUsd + (c.total ?: c.transcription ?: 0.0),
+            unknownPrice = m.unknownPrice + if (unknownPrice) 1 else 0,
+        )
+    }
+
+    /** Newest month first. */
+    fun build(): List<MonthStats> = months.values.sortedByDescending { it.month }
 }
 
 object Money {

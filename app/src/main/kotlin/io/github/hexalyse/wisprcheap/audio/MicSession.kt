@@ -26,11 +26,14 @@ data class MicResult(
 /**
  * One microphone capture: 16 kHz mono PCM16, opened on [start] and released on [stop] (desktop parity: the mic
  * indicator is only on while recording). [onLevel] receives a 0..1 level every ~50 ms, from the capture thread.
+ * [onFailure] is called from that thread when the microphone stops working; call [stop] then, what was captured
+ * until there is in [pcm].
  */
 class MicSession(
     private val context: Context,
     source: AudioSourceSetting = AudioSourceSetting.VOICE_RECOGNITION,
     private val onLevel: ((Float) -> Unit)? = null,
+    private val onFailure: () -> Unit = {},
 ) {
     private val audioSource = when (source) {
         AudioSourceSetting.VOICE_RECOGNITION -> MediaRecorder.AudioSource.VOICE_RECOGNITION
@@ -116,7 +119,10 @@ class MicSession(
         while (running) {
             val n = rec.read(chunk, 0, chunk.size)
             if (n < 0) {
-                readError = n
+                if (running) { // not caused by [stop]
+                    readError = n
+                    onFailure()
+                }
                 break
             }
             if (n == 0) continue

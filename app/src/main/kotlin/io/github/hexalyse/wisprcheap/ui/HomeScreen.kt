@@ -89,7 +89,7 @@ fun HomeScreen(onOpenPage: (Page) -> Unit) {
     val busy by g.state.busyLabel.collectAsStateWithLifecycle()
     val lastText by g.state.lastText.collectAsStateWithLifecycle()
     val lastFailed by g.state.lastFailed.collectAsStateWithLifecycle()
-    val entries by g.history.entries.collectAsStateWithLifecycle()
+    val history by g.history.view.collectAsStateWithLifecycle()
     var setup by remember { mutableStateOf(SetupStatus.read(context)) }
     LifecycleResumeEffect(Unit) {
         setup = SetupStatus.read(context)
@@ -151,7 +151,7 @@ fun HomeScreen(onOpenPage: (Page) -> Unit) {
                 }
             }
         }
-        item { MonthCard(entries) }
+        item { MonthCard(history.entries) }
         val pairs = TranslationPairs.build(settings.translation.pairs).first
         if (pairs.isNotEmpty()) {
             item {
@@ -210,7 +210,7 @@ fun HomeScreen(onOpenPage: (Page) -> Unit) {
         }
         lastFailed?.let { failed ->
             item {
-                SectionCard("Last failed recording") {
+                SectionCard(if (failed.command) "Last failed command" else "Last failed recording") {
                     Text(failed.message, modifier = Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, maxLines = 4)
                     FilledTonalButton(onClick = { g.retryLastFailed() }, modifier = Modifier.padding(horizontal = 16.dp)) {
                         Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))

@@ -1,5 +1,6 @@
 package io.github.hexalyse.wisprcheap.core.llm
 
+import io.github.hexalyse.wisprcheap.core.http.ApiException
 import io.github.hexalyse.wisprcheap.core.http.Http
 import io.github.hexalyse.wisprcheap.core.settings.LlmOptions
 import kotlinx.serialization.json.Json
@@ -21,8 +22,11 @@ import okhttp3.RequestBody.Companion.toRequestBody
 
 data class ChatResult(val text: String, val inputTokens: Long = 0, val outputTokens: Long = 0)
 
-/** One non-streaming call to an OpenAI-compatible Chat Completions endpoint (desktop `llm.rs`). Never retried. */
-open class ChatClient(private val http: OkHttpClient) {
+/**
+ * One non-streaming call to an OpenAI-compatible Chat Completions endpoint (desktop `llm.rs`). Temporary failures
+ * are retried, but not timeouts.
+ */
+open class ChatClient(private val http: OkHttpClient, private val log: (String) -> Unit = {}) {
     open suspend fun complete(opts: LlmOptions, system: String, user: String, label: String): ChatResult {
         val body = requestBody(opts, system, user)
         val request = Request.Builder()
@@ -30,7 +34,9 @@ open class ChatClient(private val http: OkHttpClient) {
             .apply { if (opts.apiKey.isNotEmpty()) header("Authorization", "Bearer ${opts.apiKey}") }
             .post(Json.encodeToString(JsonObject.serializer(), body).toRequestBody(JSON))
             .build()
-        return parse(Http.fetch(http, request, opts.timeoutMs, label))
+        return Http.withRetries(label, retryTimeouts = false, log) {
+            parse(Http.fetch(http, request, opts.timeoutMs, label), label)
+        }
     }
 
     companion object {
@@ -53,11 +59,15 @@ open class ChatClient(private val http: OkHttpClient) {
             opts.temperature?.let { put("temperature", JsonPrimitive(it)) }
         }
 
-        fun parse(body: String): ChatResult {
+        /** Throws [ApiException] when the answer is incomplete: half a text must not replace what was said. */
+        fun parse(body: String, label: String): ChatResult {
             val json = Http.parseJson(body).jsonObject
-            val content = runCatching {
-                json["choices"]!!.jsonArray[0].jsonObject["message"]!!.jsonObject["content"]!!.jsonPrimitive.contentOrNull
-            }.getOrNull()
+            val choice = runCatching { json["choices"]!!.jsonArray[0].jsonObject }.getOrNull()
+            when ((choice?.get("finish_reason") as? JsonPrimitive)?.contentOrNull) {
+                "length" -> throw ApiException("$label: the answer was cut off (the model's length limit)")
+                "content_filter" -> throw ApiException("$label: the answer was blocked by a content filter")
+            }
+            val content = runCatching { choice!!["message"]!!.jsonObject["content"]!!.jsonPrimitive.contentOrNull }.getOrNull()
             val usage = json["usage"] as? JsonObject
             return ChatResult(
                 text = content ?: "",

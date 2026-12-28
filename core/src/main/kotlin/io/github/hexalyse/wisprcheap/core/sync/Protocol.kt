@@ -171,6 +171,8 @@ data class HistoryStats(
     val costStt: Double? = null,
     val costLlm: Double? = null,
     val costTotal: Double? = null,
+    /** The LLM call failed (null without one). */
+    val llmFailed: Boolean? = null,
 ) {
     companion object {
         /** From a history entry in the desktop `history.jsonl` schema. */
@@ -205,6 +207,7 @@ data class HistoryStats(
                 costStt = double(cost, "transcription"),
                 costLlm = double(cost, "polish"),
                 costTotal = double(cost, "total"),
+                llmFailed = polish?.let { p -> p["error"].let { it != null && it != JsonNull } },
             )
         }
     }

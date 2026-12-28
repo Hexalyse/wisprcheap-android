@@ -26,6 +26,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -34,8 +35,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +50,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hexalyse.wisprcheap.WisprApp
 import io.github.hexalyse.wisprcheap.core.history.HistoryEntry
 import io.github.hexalyse.wisprcheap.core.history.Money
+import io.github.hexalyse.wisprcheap.core.history.MonthStats
 import io.github.hexalyse.wisprcheap.core.history.Stats
 import io.github.hexalyse.wisprcheap.core.history.Timestamps
 import kotlinx.coroutines.launch
@@ -89,25 +91,27 @@ private val TIME = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
 private fun HistoryTab() {
     val context = LocalContext.current
     val g = WisprApp.graph
-    val scope = rememberCoroutineScope()
-    val entries by g.history.entries.collectAsStateWithLifecycle()
+    val history by g.history.view.collectAsStateWithLifecycle()
+    val entries = history.entries
+    val total = entries.size + history.older
+    var loadingOlder by remember { mutableStateOf(false) }
     val zone = ZoneId.systemDefault()
     var selected by remember { mutableStateOf<HistoryEntry?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/jsonl")) { uri ->
-        if (uri != null) scope.launch { context.contentResolver.openOutputStream(uri)?.use { g.history.export(it) } }
+        if (uri != null) g.scope.launch { context.contentResolver.openOutputStream(uri)?.use { g.history.export(it) } }
     }
     val labels = remember { HashMap<String, String>() }
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${entries.size} entries", modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton(onClick = { export.launch("history.jsonl") }, enabled = entries.isNotEmpty()) { Text("Export") }
-                TextButton(onClick = { confirmClear = true }, enabled = entries.isNotEmpty()) { Text("Clear") }
+                Text(if (history.loaded) "$total entries" else "Loading…", modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = { export.launch("history.jsonl") }, enabled = total > 0) { Text("Export") }
+                TextButton(onClick = { confirmClear = true }, enabled = total > 0) { Text("Clear") }
             }
         }
-        if (entries.isEmpty()) {
+        if (history.loaded && total == 0) {
             item { Hint("Nothing yet. Your dictations will appear here.") }
         }
         val reversed = entries.asReversed()
@@ -125,6 +129,24 @@ private fun HistoryTab() {
             val app = e.app?.let { pkg -> labels.getOrPut(pkg) { appLabel(context, pkg) } }
             HistoryItem(e, date?.let { TIME.format(it) } ?: "", app) { selected = e }
         }
+        if (history.older > 0) {
+            item {
+                OutlinedButton(
+                    onClick = {
+                        loadingOlder = true
+                        g.scope.launch {
+                            try {
+                                g.history.loadOlder()
+                            } finally {
+                                loadingOlder = false
+                            }
+                        }
+                    },
+                    enabled = !loadingOlder,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(if (loadingOlder) "Loading…" else "Show ${history.older} older entries") }
+            }
+        }
     }
 
     selected?.let { e ->
@@ -132,7 +154,7 @@ private fun HistoryTab() {
             e,
             onDismiss = { selected = null },
             onDelete = {
-                scope.launch { g.history.delete(e) }
+                g.scope.launch { g.history.delete(e) }
                 selected = null
             },
         )
@@ -145,7 +167,7 @@ private fun HistoryTab() {
             confirmButton = {
                 TextButton(onClick = {
                     confirmClear = false
-                    scope.launch { g.history.clear() }
+                    g.scope.launch { g.history.clear() }
                 }) { Text("Clear") }
             },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
@@ -247,11 +269,13 @@ private fun HistoryDetail(e: HistoryEntry, onDismiss: () -> Unit, onDelete: () -
 
 @Composable
 private fun StatsTab() {
-    val entries by WisprApp.graph.history.entries.collectAsStateWithLifecycle()
-    val months = remember(entries) { Stats.byMonth(entries, ZoneId.systemDefault()) }
+    val history = WisprApp.graph.history
+    val changes by history.changes.collectAsStateWithLifecycle()
+    // Added up from the file: it goes further back than the entries in memory.
+    val months by produceState<List<MonthStats>?>(null, changes) { value = history.byMonth() }
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (months.isEmpty()) item { Hint("No successful dictation yet.") }
-        items(months, key = { it.month }) { m ->
+        if (months?.isEmpty() == true) item { Hint("No successful dictation yet.") }
+        items(months.orEmpty(), key = { it.month }) { m ->
             SectionCard("${Stats.monthName(m.month)} ${m.month.substringBefore('-')}") {
                 StatLine("Dictations", "${m.dictations}" + if (m.commands > 0) "  (+ ${m.commands} commands)" else "")
                 StatLine("Words", Money.thousands(m.words))

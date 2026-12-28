@@ -7,16 +7,25 @@ import io.github.hexalyse.wisprcheap.core.translate.TranslationPair
 import java.time.Instant
 
 /** Work queued after a recording. [settings] is the snapshot taken when the recording started. */
-sealed class Job(val pcm: ShortArray, val settings: Settings, val targetApp: String?) {
+sealed class Job(
+    val pcm: ShortArray,
+    val settings: Settings,
+    /** App in front when the recording started (shown in the history). */
+    val targetApp: String?,
+    /** App of the text field where the recording started, or null if there was none: the text only goes there. */
+    val fieldApp: String?,
+    /** A retry of a failed recording: the result only goes to the clipboard. */
+    val retry: Boolean,
+) {
     class Dictation(
         pcm: ShortArray,
         settings: Settings,
         targetApp: String? = null,
         /** Translation pair active when the recording started, or null. */
         val translation: TranslationPair? = null,
-        /** A retry of a failed recording: the result only goes to the clipboard. */
-        val retry: Boolean = false,
-    ) : Job(pcm, settings, targetApp)
+        retry: Boolean = false,
+        fieldApp: String? = null,
+    ) : Job(pcm, settings, targetApp, fieldApp, retry)
 
     class Command(
         pcm: ShortArray,
@@ -24,7 +33,9 @@ sealed class Job(val pcm: ShortArray, val settings: Settings, val targetApp: Str
         targetApp: String? = null,
         /** Selection captured when the recording started, or null for "no selection". */
         val selection: CapturedSelection? = null,
-    ) : Job(pcm, settings, targetApp)
+        retry: Boolean = false,
+        fieldApp: String? = null,
+    ) : Job(pcm, settings, targetApp, fieldApp, retry)
 }
 
 /** Selected text and its absolute offsets in the editor. */
@@ -47,6 +58,8 @@ data class DeliveryRequest(
     val selection: CapturedSelection? = null,
     val smartSpacing: Boolean = true,
     val trailingSpace: Boolean = true,
+    /** See [Job.fieldApp]. */
+    val fieldApp: String? = null,
 )
 
 data class DeliveryResult(val delivered: Delivered, val method: String? = null)
@@ -61,7 +74,7 @@ fun interface HistoryStore {
     suspend fun add(entry: HistoryEntry)
 }
 
-/** Saves the audio of a failed transcription; returns its path, or null. */
+/** Saves the audio of a recording that couldn't be processed; returns its path, or null. */
 fun interface FailedAudioStore {
     fun save(pcm: ShortArray, startedAt: Instant): String?
 }
@@ -71,6 +84,9 @@ interface PipelineLog {
     fun info(message: String)
     fun error(message: String)
     fun detail(message: String)
+
+    /** A `detail` line with what the user said or got: only for the app's own log, never the system log. */
+    fun dictated(message: String)
 }
 
 enum class DiscardReason { TOO_SHORT, SILENCE, EMPTY_TRANSCRIPT, EMPTY_INSTRUCTION }
@@ -84,16 +100,18 @@ sealed interface PipelineEvent {
 
     data class Busy(val label: String) : PipelineEvent
 
-    class TranscriptionFailed(
+    /** The recording gave no text (failed transcription, or failed command). It can be retried. */
+    class RecordingFailed(
         val message: String,
         val pcm: ShortArray,
         val audioFile: String?,
         val retry: Boolean,
         val command: Boolean,
+        /** The text the command applies to, or null for "no selection". */
+        val selection: CapturedSelection? = null,
     ) : PipelineEvent
 
     data class TranslationFailed(val message: String) : PipelineEvent
-    data class CommandFailed(val message: String) : PipelineEvent
     data class DeliveryFailed(val message: String) : PipelineEvent
 
     /** Text produced and delivered (or not, if [delivered] is null). */

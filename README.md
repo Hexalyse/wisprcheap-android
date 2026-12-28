@@ -22,7 +22,8 @@ the same providers, prompts, prices and history format.
 - **Translation mode**: language pairs such as French → English, switched from the app or a Quick
   Settings tile.
 - **Text insertion** works like a keyboard, without replacing yours and without touching the
-  clipboard. There are fallbacks for unusual apps.
+  clipboard. There are fallbacks for unusual apps. If you switch to another app before the text is
+  ready, it is copied to the clipboard instead.
 - **History, monthly cost and word stats, and a log**, all kept on the phone. The history can be
   exported in the desktop `history.jsonl` format.
 - **Optional sync** with your computers and other phones through your own
@@ -91,13 +92,16 @@ transferred counts separately from device contact; older servers remain compatib
   own sync server.
 - API keys (and the sync token and key) are encrypted with a key held in the Android Keystore.
   Settings, history and logs stay in the app's private storage and are excluded from backups.
+- What you dictate is kept in the history (where you can copy it), not in the logs, unless you turn on
+  *Write the dictated text in the log*. It is never written to the Android system log.
 
 ## Build from source
 
 Requirements: JDK 17+ and the Android SDK (platform 37, build-tools 36). Android Studio provides both.
 
 ```sh
-./gradlew :core:test :app:assembleDebug    # tests + debug APK (installs as "WisprCheap debug", next to the release)
+./gradlew :core:test :app:testDebugUnitTest :app:lintRelease    # tests and lint, as in the GitHub workflow
+./gradlew :app:assembleDebug               # debug APK (installs as "WisprCheap debug", next to the release)
 ./gradlew :app:assembleRelease             # release APK (minified)
 ```
 

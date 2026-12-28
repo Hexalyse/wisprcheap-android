@@ -236,7 +236,8 @@ data class HistorySettings(
     val saveFailedAudio: Boolean = true,
     val failedAudioRetentionDays: Int = 30,
     val recordTargetApp: Boolean = true,
-    val logDictatedText: Boolean = true,
+    /** Every setting is saved, so the old key ("logDictatedText", on by default) would have stayed on. */
+    @SerialName("dictatedTextInLog") val logDictatedText: Boolean = false,
 )
 
 @Serializable

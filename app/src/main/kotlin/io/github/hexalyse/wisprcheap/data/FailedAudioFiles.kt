@@ -7,7 +7,7 @@ import io.github.hexalyse.wisprcheap.core.pipeline.FailedAudioStore
 import java.io.File
 import java.time.Instant
 
-/** WAV copies of recordings whose transcription failed, so they can be retried later. */
+/** WAV copies of the recordings (dictations and commands) that failed, so they can be retried later. */
 class FailedAudioFiles(private val dir: File) : FailedAudioStore {
     override fun save(pcm: ShortArray, startedAt: Instant): String? = runCatching {
         dir.mkdirs()

@@ -590,7 +590,7 @@ private fun MicTest(threshold: Double, source: AudioSourceSetting) {
                     running = true
                     result = null
                     thread(name = "wc-mic-test") {
-                        val mic = MicSession(context.applicationContext, source) { level = it }
+                        val mic = MicSession(context.applicationContext, source, onLevel = { level = it })
                         val started = mic.start(SystemClock.elapsedRealtime())
                         if (started) Thread.sleep(3000)
                         val r = mic.stop()
@@ -656,10 +656,13 @@ private fun LazyListScope.historyPage(s: Settings) {
     }
     item {
         SectionCard("Log and notifications") {
-            SwitchRow("Write the dictated text in the log", h.logDictatedText, { v -> set { it.copy(logDictatedText = v) } })
+            SwitchRow(
+                "Write the dictated text in the log", h.logDictatedText, { v -> set { it.copy(logDictatedText = v) } },
+                subtitle = "Not needed to find or copy it: the history has it. Never written with the history off.",
+            )
             SwitchRow(
                 "Error notifications", s.notifications.errors, { v -> update { it.copy(notifications = it.notifications.copy(errors = v)) } },
-                subtitle = "Failed transcription (with Retry), translation, command, microphone",
+                subtitle = "Failed transcription or command (with Retry), translation, microphone",
             )
         }
     }

@@ -26,7 +26,7 @@ class Harness : AutoCloseable {
     val server = MockWebServer().also { it.start() }
     val url: String = server.url("/").toString().removeSuffix("/")
 
-    /** OkHttp's own silent retry is off so that our "retry once" logic is what gets tested. */
+    /** OkHttp's own silent retry is off so that our own retries are what gets tested. */
     val http: OkHttpClient = Http.client("wisprcheap-test").newBuilder().retryOnConnectionFailure(false).build()
     val chat = ChatClient(http)
     val keys = ApiKeys(elevenlabs = "el-key", openai = "oa-key")
@@ -47,6 +47,7 @@ class Harness : AutoCloseable {
             override fun info(message: String) { logs += "I $message" }
             override fun error(message: String) { logs += "E $message" }
             override fun detail(message: String) { logs += "D $message" }
+            override fun dictated(message: String) { logs += "T $message" }
         },
         clock = { Instant.parse("2026-09-29T12:00:00Z") },
     )

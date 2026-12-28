@@ -405,9 +405,11 @@ fallbacks. For events not tied to a touch (e.g. an error after processing), use
    Also set `app` (target package) if `history.recordTargetApp`.
 2. If a translation pair is active: `entry.translation = pair.id`; STT language = `pair.from` if set,
    else `transcription.language`.
-3. **Transcribe** with **exactly one retry on network errors** (`IOException` before an HTTP
-   response, including timeouts); no retry on HTTP 4xx/5xx or JSON errors. Log
-   `Transcription request failed, retrying once...`. `transcription.ms` covers both attempts.
+3. **Transcribe**, sending the request again when the failure may be temporary (same rules as the
+   desktop): connection errors and HTTP 408/425/429/5xx, up to 3 attempts, after 400 ms then 1.2 s or
+   the server's `Retry-After` (given up above 5 s); a timeout only once more. No retry when the account
+   is out of credit, on other HTTP errors or on JSON errors. Log
+   `Transcription failed, trying again... (<msg>)`. `transcription.ms` covers all the attempts.
    `costUsd.transcription = transcriptionCost(model, durationSec, keytermCount)`.
 4. **On failure**: `entry.error = message`; save the WAV (`files/recordings/failed-<ts>.wav`, not
    again on a retry) → `entry.audioFile`; insert the history entry; `lastFailed = pcm`; error haptic
@@ -421,7 +423,9 @@ fallbacks. For events not tied to a touch (e.g. an error after processing), use
      short texts.
    - Else if `polish.enabled`: when `polish.minWords > 0` and `words(raw) < minWords`, skip it and set
      `entry.polishSkipped = words`; otherwise run the polisher.
-   - Output cleanup and length guard as in Appendix A.
+   - Same retries as the transcription, except after a timeout.
+   - Output cleanup and length guard as in Appendix A. An answer cut off by the model's length limit or
+     blocked by a content filter (`finish_reason`) is an error.
    - **On any LLM error**: use the raw transcript, set `polish.error`, log `<msg>\n  Using the raw transcript.`.
      For a translation, also a notification "Translation failed" / "<msg>\nThe untranslated text was inserted."
    - `entry.polish = {model, ms, inputTokens, outputTokens, error?}`,
@@ -433,7 +437,8 @@ fallbacks. For events not tied to a touch (e.g. an error after processing), use
    `total = transcription + (polish ?: 0)`, or null if the transcription cost is unknown. Insert
    into history; update this month's totals.
 10. Log (Appendix E): `Inserted (3.2s audio | stt 812 ms | polish 640 ms | ~$0.00030) → WhatsApp`,
-    then `  raw:  …` (only if different) and `  text: …`.
+    then, only with `history.logDictatedText` and the history on, `  raw:  …` (if different) and `  text: …`. These lines
+    never go to the Android system log.
 
 ### 7.3 Command job
 1. Common checks; busy label "Running command…"; `entry.mode = "command"`.
@@ -441,11 +446,11 @@ fallbacks. For events not tied to a touch (e.g. an error after processing), use
    `AccessibilityInputConnection.getSurroundingText(…)` (selected text + offsets); fallback: the
    focused node's `text` + `textSelectionStart/End` (ignoring hint text). No Ctrl+C trick is needed.
 3. Transcribe the instruction with `transcription.language` (**never** the translation pair's
-   language) and the same single retry. On failure: record, error haptic, notification "Command
-   failed" / "Transcription failed: <msg>".
+   language) and the same retries. On failure: same as a failed dictation (audio saved, Retry), with
+   the notification "Command failed" / "Transcription failed: <msg>".
 4. Empty instruction → `Command discarded: the instruction is empty.`, record, "cancel" haptic.
-5. Run the command LLM (Appendix A). On error: `entry.polish.error` and `entry.error`, record,
-   notification "Command failed"; **nothing is inserted**.
+5. Run the command LLM (Appendix A). On error: `entry.polish.error` and `entry.error`, audio saved,
+   notification "Command failed" with Retry; **nothing is inserted**.
 6. **Deliver without a trailing space**, replacing the captured selection (section 8.3).
    `entry.selection = selectedText or null`; the LLM cost goes in `costUsd.polish` (desktop parity).
 7. Log `Command replaced the selection (N chars) (…)` / `Command inserted at the cursor (…)` /
@@ -469,7 +474,8 @@ fallbacks. For events not tied to a touch (e.g. an error after processing), use
 ### 7.5 Retry and "last" actions
 - **Retry last failed**: available from the Home card, the error notification, and any failed
   history entry that has saved audio (desktop could only retry the last one, from memory).
-  - Runs a dictation job with `retry = true`.
+  - Runs the same kind of job (dictation or command) with `retry = true`. A command applies to the
+    selection of the failed attempt.
   - The result is **copied to the clipboard**, since the target field is unknown (desktop parity).
     Then: notification "Retry succeeded, copied to the clipboard", "success" haptic, `lastFailed`
     cleared.
@@ -484,14 +490,16 @@ fallbacks. For events not tied to a touch (e.g. an error after processing), use
 | Silence (< -55 dBFS) | Dropped, "cancel" haptic, log |
 | All zeros / `isClientSilenced` | Error "The microphone was silenced by Android", notification |
 | Mic can't start (`AudioRecord` state/exception) | Error haptic, bubble error, notification "Microphone unavailable" |
-| STT network error / timeout | One automatic retry |
-| STT fails (after retry, or HTTP error) | History entry with error + saved WAV, notification with Retry |
+| Mic stops working while recording | What was captured is processed at once + notification "Microphone stopped" |
+| STT temporary error | Up to 3 attempts (a timeout: 2) |
+| STT fails | History entry with error + saved WAV, notification with Retry |
 | Empty transcript | "Cancel" haptic, history entry |
 | Polish error / timeout / empty / too long | Raw text inserted, `polish.error` recorded, log only |
 | Translation error | Raw text inserted + notification |
 | No editable field at delivery | Clipboard + notification "No text field. Copied to the clipboard" |
+| Another app is in front at delivery | Clipboard + toast "You switched to another app: copied to the clipboard" |
 | Insertion fails at every step | Clipboard + notification "Couldn't insert. Copied to the clipboard" |
-| Command LLM error | Nothing inserted; notification "Command failed" |
+| Command LLM error | Nothing inserted; audio saved, notification "Command failed" with Retry |
 | Selection changed before a command result | See 8.3 |
 | Missing API key | Bubble error on send + notification "Set your <provider> API key" (opens Settings); Home shows the missing item |
 | Job crashes | "Unexpected error" logged, queue continues |
@@ -503,18 +511,20 @@ fallbacks. For events not tied to a touch (e.g. an error after processing), use
 ## 8. Text insertion (`TextInserter`)
 
 ### 8.1 Target
-The **currently focused editor at delivery time** (desktop parity: Ctrl+V goes wherever focus is):
+The **currently focused editor at delivery time**, provided it is in the app where the recording started
+(unlike the desktop, which pastes wherever focus is); if the user switched to another app → clipboard. Only
+the app is compared, not the field.
 `InputMethod.getCurrentInputConnection()` when `getCurrentInputStarted()`, otherwise
 `findFocus(FOCUS_INPUT)` if it `isEditable`. With no editor → clipboard.
 
 ### 8.2 Insertion ladder (`output.insertMethod = "auto"`)
 1. **`AccessibilityInputConnection.commitText(text, 1, null)`**. This inserts at the cursor or
    replaces the selection, keeps undo and rich text, and works in WebView/Compose/Flutter.
-   - Verify with `getSurroundingText(len+1, 0, 0)` before and after: the text before the cursor must
-     end with the inserted text.
-   - If surrounding text is unavailable both before and after, trust the commit and log "unverified".
+   - Verify by comparing the field before and after (`InsertCheck`: text before the cursor, cursor
+     position, node text): **any** change means it worked, since apps may alter the text they receive.
+   - If the field can't be read, trust the commit.
 2. **`ACTION_SET_TEXT`** on the focused node:
-   - `current = node.isShowingHintText ? "" : node.text`;
+   - `current = node.isShowingHintText ? "" : node.text` (skip this step if it can't be read);
    - `sel = textSelectionStart/End` (if −1, append at the end);
    - `new = current[0:selStart] + text + current[selEnd:]`;
    - then `ACTION_SET_SELECTION(selStart+len, selStart+len)`; verify with `node.refresh()`. If the
@@ -529,8 +539,8 @@ The **currently focused editor at delivery time** (desktop parity: Ctrl+V goes w
    - The clipboard keeps the text: restoring it is impossible (section 2.4).
 4. **Clipboard only** + notification: `delivered = clipboard`.
 
-- **No double insertion**: before moving to the next step, re-check that the text isn't already
-  there.
+- **No double insertion**: the next step is tried only if the field is still exactly the same about a
+  second after the previous one, and still is right before trying.
 - **Per-app memory**: the first step that worked for a package is remembered and tried first next
   time (`output.perApp`). The user can pin a method per app in Settings > Insertion.
 - Other values of `output.insertMethod`: `inputConnection`, `setText`, `paste`, `clipboard`: always
@@ -719,7 +729,7 @@ stored separately (section 11). Keys mirror the desktop's `config.yaml` where th
 | `history.saveFailedAudio` | bool | true | |
 | `history.failedAudioRetentionDays` | int | 30 | New (phone storage) |
 | `history.recordTargetApp` | bool | true | New |
-| `history.logDictatedText` | bool | true | New (the desktop always logs text) |
+| `history.logDictatedText` | bool | false | New. Saved as `dictatedTextInLog`: it was on by default up to 0.3.0 |
 | `notifications.errors` | bool | true | |
 | `pricing.overrides` | map model → `{perMinute}` or `{inPerM, outPerM}` | `{}` | New: price unknown or new models |
 
@@ -748,21 +758,21 @@ private IPv4 address (`10.*`, `192.168.*`, `172.16-31.*`) or a `.local` host.
   - They are never logged, never exported, and masked in the UI.
 - **Backups**: `android:allowBackup="false"` plus `dataExtractionRules` that exclude everything
   (Keystore keys can't be restored anyway).
-- **History**: Room (`history.db`). One table mirrors Appendix D (nested objects flattened into
-  columns, JSON strings for the rest). Month totals and stats are SQL aggregations; "month" is local
-  time.
+- **History**: `files/history.jsonl`, in the desktop format (`HistoryArchive`). The app reads the last 30
+  days (at least the current month) in the background at startup; the older entries are read from the file
+  when they are needed: *Show older entries*, stats, sync, export. "Month" is local time.
   - Export produces **JSONL in the desktop schema** (plus the Android extras), so the desktop
     `wisprcheap stats` logic could read it.
 - **Failed audio**: `files/recordings/failed-<ts>.wav`, deleted after `failedAudioRetentionDays` by a
   daily cleanup when the app/service starts. Deleting a history entry deletes its WAV.
 - **Log**: `LogStore` keeps an in-memory ring buffer of 3 000 lines plus `files/logs/wisprcheap.log`.
-  When the file exceeds 1 MB at startup it is rotated to `.old`. Session marker:
+  When the file exceeds 1 MB it is rotated to `.old`. Session marker:
   `=== WisprCheap started <date time> (pid N) ===`.
 - **Network**: one shared OkHttp client (keep-alive, HTTP/2), user agent `wisprcheap-android/<version>`.
   - Only the per-call timeout applies (read/write timeouts are off), so a long transcription isn't
     cut early.
   - OkHttp's own `retryOnConnectionFailure` stays on in the app. It silently retries on a stale pooled
-    connection, which is common on mobile, and our single transcription retry comes on top of it.
+    connection, which is common on mobile, and our own retries come on top of it.
   - Per-request `callTimeout` from the settings.
   - Cleartext HTTP is allowed (for LAN LLMs); the UI warns when a non-local URL uses `http://`.
 - **What the accessibility service reads**, stated in onboarding and README:

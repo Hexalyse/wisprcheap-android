@@ -59,6 +59,15 @@ class SettingsTest {
     }
 
     @Test
+    fun theDictatedTextIsNotLoggedUnlessAsked() {
+        assertFalse(Settings().history.logDictatedText)
+        // Saved by 0.3.0, where it was on by default.
+        assertFalse(Settings.decode("""{"history":{"logDictatedText":true}}""").history.logDictatedText)
+        val on = Settings(history = HistorySettings(logDictatedText = true))
+        assertEquals(on, Settings.decode(on.encode()))
+    }
+
+    @Test
     fun missingAndUnknownKeysAreTolerated() {
         val s = Settings.decode("""{"polish":{"model":"gpt-5-mini"},"somethingNew":42}""")
         assertEquals("gpt-5-mini", s.polish.model)

@@ -55,12 +55,12 @@ jobs:
             echo "::warning::No signing key available (e.g. a pull request from a fork): the APK is unsigned."
           fi
 
-      - name: Run the tests and build the release APK
+      - name: Run the tests and lint, and build the release APK
         env:
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
-        run: ./gradlew :core:test :app:assembleRelease
+        run: ./gradlew :core:test :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
 
       - name: Collect the APK
         run: |
@@ -82,7 +82,10 @@ jobs:
         if: failure()
         with:
           name: test-reports
-          path: core/build/reports/tests/
+          path: |
+            core/build/reports/tests/
+            app/build/reports/tests/
+            app/build/reports/lint-results-*
           if-no-files-found: ignore
 
   release:

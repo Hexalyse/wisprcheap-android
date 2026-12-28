@@ -1,6 +1,7 @@
 package io.github.hexalyse.wisprcheap.runtime
 
 import android.text.InputType
+import io.github.hexalyse.wisprcheap.core.pipeline.CapturedSelection
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 
@@ -23,6 +24,9 @@ data class EditorState(
 ) {
     val isPassword: Boolean get() = InputTypes.isPassword(inputType)
     val targetPackage: String? get() = editorPackage ?: focusedPackage ?: activePackage
+
+    /** App of the text field being edited. Unlike [targetPackage], never a guess from the last window seen. */
+    val fieldPackage: String? get() = editorPackage.takeIf { inputStarted }
 }
 
 object InputTypes {
@@ -38,7 +42,13 @@ object InputTypes {
 }
 
 /** A failed recording kept in memory for "Retry". */
-class LastFailed(val pcm: ShortArray, val message: String, val audioFile: String?, val at: Long)
+class LastFailed(
+    val pcm: ShortArray,
+    val message: String,
+    val command: Boolean,
+    /** The text the command applies to. */
+    val selection: CapturedSelection?,
+)
 
 /** App-wide state shown by the UI and used by the runtime. */
 class AppState {

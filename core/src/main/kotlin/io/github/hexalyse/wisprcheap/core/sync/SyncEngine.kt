@@ -79,7 +79,12 @@ class SyncState(
 interface SyncHost {
     val settings: Settings
     val keys: ApiKeys
-    val history: List<HistoryEntry>
+
+    /** Ids of all the stored history entries. */
+    suspend fun historyIds(): Set<String>
+
+    /** The stored entries recorded by [device] (or before sync was set up) whose id is not in [skip]. */
+    suspend fun ownHistory(device: String, skip: Set<String>): List<HistoryEntry>
 
     /** Replaces the settings and keys (remote changes applied). */
     suspend fun write(settings: Settings, keys: ApiKeys)
@@ -350,7 +355,8 @@ class SyncEngine(
                         }
                         PushStatus.REJECTED -> {
                             if (r.error == "clock_skew") {
-                                st.snapshot.remove(sent.key)
+                                // Queued again at the next sync. A deletion is found by comparing with the snapshot.
+                                if (sent.deleted) st.snapshot[sent.key] = Snap(hlc = "") else st.snapshot.remove(sent.key)
                                 clockSkewPending++
                                 warn("the server refused a change because this phone's clock is ahead; check the date and time")
                             } else {
@@ -494,14 +500,12 @@ class SyncEngine(
         }
 
         suspend fun uploadHistory(): Pair<Int, Int> {
-            val own = host.history.filter { it.device == null || it.device == st.deviceId }
+            val own = host.ownHistory(st.deviceId, st.uploaded + st.historyDeletes)
             val changes = mutableListOf<Change>()
             for (id in st.historyDeletes) {
                 changes += Change(kind = SyncProfile.HISTORY, id = id, hlc = clock.now(wallMs()).toString(), deleted = true)
             }
             for (e in own) {
-                val id = effectiveId(e, st.deviceId)
-                if (id in st.uploaded || id in st.historyDeletes) continue
                 historyChange(e)?.let { changes += it }
             }
             var uploaded = 0
@@ -551,7 +555,7 @@ class SyncEngine(
         suspend fun downloadHistory(changes: List<Change>): Pair<Int, List<Change>> {
             if (changes.isEmpty()) return 0 to emptyList()
             val remaining = mutableListOf<Change>()
-            val known = host.history.mapNotNull { it.id }.toHashSet()
+            val known = host.historyIds().toHashSet()
             val added = mutableListOf<HistoryEntry>()
             for (c in changes) {
                 if (c.id in known) continue

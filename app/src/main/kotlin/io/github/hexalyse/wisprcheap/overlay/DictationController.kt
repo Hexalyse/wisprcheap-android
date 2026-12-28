@@ -50,6 +50,7 @@ private class RecordingContext(
     val settings: Settings,
     val pair: TranslationPair?,
     val targetApp: String?,
+    val fieldApp: String?,
     val selection: Future<CapturedSelection?>,
 )
 
@@ -349,9 +350,16 @@ class DictationController(private val service: WisprAccessibilityService, privat
             return
         }
         val selection = probeExecutor.submit<CapturedSelection?> { runCatching { service.inserter.captureSelection() }.getOrNull() }
-        recording = RecordingContext(s, TranslationPairs.active(s.translation), graph.state.editor.value.targetPackage, selection)
+        val editor = graph.state.editor.value
+        recording = RecordingContext(s, TranslationPairs.active(s.translation), editor.targetPackage, editor.fieldPackage, selection)
         val requestedAt = SystemClock.elapsedRealtime()
-        val mic = MicSession(service, s.recording.audioSource) { level -> main.post { if (session != null) ui.pushLevel(level) } }
+        lateinit var mic: MicSession
+        mic = MicSession(
+            service, s.recording.audioSource,
+            onLevel = { level -> main.post { if (session != null) ui.pushLevel(level) } },
+            // Process what was captured instead of waiting for the user to notice.
+            onFailure = { main.post { if (session === mic) apply(machine.onInterrupt(send = true)) } },
+        )
         session = mic
         micExecutor.execute { if (!mic.start(requestedAt)) main.post { onMicFailed(mic) } }
         probeExecutor.execute {
@@ -408,19 +416,23 @@ class DictationController(private val service: WisprAccessibilityService, privat
         micExecutor.execute {
             Thread.sleep(ctx.settings.recording.tailMs) // keep recording the end of the last word
             val result = mic.stop()
-            if (result.error != null) {
-                main.post {
-                    ui.look = idleLook()
-                    reportMicError(result.error)
-                }
-                return@execute
-            }
             val pcm = mic.pcm()
+            if (result.error != null) {
+                if (pcm.isEmpty()) {
+                    main.post {
+                        ui.look = idleLook()
+                        reportMicError(result.error)
+                    }
+                    return@execute
+                }
+                graph.log.error("The microphone stopped working: ${result.error}")
+                graph.notifier.error("Microphone stopped", "${result.error}\nWhat you said until then is being processed.")
+            }
             val selection = runCatching { ctx.selection.get(1, TimeUnit.SECONDS) }.getOrNull()
             val job = if (mode == RecordMode.COMMAND) {
-                Job.Command(pcm, ctx.settings, ctx.targetApp, selection)
+                Job.Command(pcm, ctx.settings, ctx.targetApp, selection, fieldApp = ctx.fieldApp)
             } else {
-                Job.Dictation(pcm, ctx.settings, ctx.targetApp, ctx.pair)
+                Job.Dictation(pcm, ctx.settings, ctx.targetApp, ctx.pair, fieldApp = ctx.fieldApp)
             }
             graph.enqueue(job)
             main.post { refresh() }
@@ -452,9 +464,7 @@ class DictationController(private val service: WisprAccessibilityService, privat
                     if (graph.settings.current.bubble.hapticOnInsert) haptics.confirm()
                 }
             }
-            is PipelineEvent.TranscriptionFailed, is PipelineEvent.CommandFailed, is PipelineEvent.DeliveryFailed,
-            PipelineEvent.MicSilenced,
-            -> {
+            is PipelineEvent.RecordingFailed, is PipelineEvent.DeliveryFailed, PipelineEvent.MicSilenced -> {
                 showFeedback(BubbleLook.ERROR, 2000)
                 haptics.error()
             }

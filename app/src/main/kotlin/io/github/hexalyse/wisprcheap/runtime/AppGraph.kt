@@ -6,6 +6,7 @@ import io.github.hexalyse.wisprcheap.core.history.Delivered
 import io.github.hexalyse.wisprcheap.core.history.HistoryEntry
 import io.github.hexalyse.wisprcheap.core.http.Http
 import io.github.hexalyse.wisprcheap.core.llm.ChatClient
+import io.github.hexalyse.wisprcheap.core.pipeline.CapturedSelection
 import io.github.hexalyse.wisprcheap.core.pipeline.Delivery
 import io.github.hexalyse.wisprcheap.core.pipeline.DeliveryResult
 import io.github.hexalyse.wisprcheap.core.pipeline.Job
@@ -40,15 +41,17 @@ class AppGraph(val app: Application) {
     val failedAudio = FailedAudioFiles(File(app.filesDir, "recordings"))
     val history: HistoryRepository = HistoryRepository(
         File(app.filesDir, "history.jsonl"),
+        scope,
         persist = { settings.current.history.enabled },
         deviceId = { sync.deviceId },
         onDeleted = { sync.historyDeleted(it) },
         deleteAudio = { failedAudio.delete(it) },
+        onError = { log.error(it) },
     )
     val state = AppState()
     val notifier = Notifier(app, settings)
     val http = Http.client("wisprcheap-android/${BuildConfig.VERSION_NAME}")
-    val chat = ChatClient(http)
+    val chat = ChatClient(http) { log.info(it) }
     val sync: SyncManager = SyncManager(app, settings, secrets, { history }, http, log, scope)
 
     /** Set by the accessibility service while it runs; otherwise results only go to the clipboard. */
@@ -90,16 +93,15 @@ class AppGraph(val app: Application) {
                     notifier.info("Retry succeeded", "The text was copied to the clipboard.")
                 }
             }
-            is PipelineEvent.TranscriptionFailed -> {
-                if (!e.command) state.lastFailed.value = LastFailed(e.pcm, e.message, e.audioFile, System.currentTimeMillis())
+            is PipelineEvent.RecordingFailed -> {
+                state.lastFailed.value = LastFailed(e.pcm, e.message, e.command, e.selection)
                 notifier.error(
                     if (e.command) "Command failed" else "Transcription failed",
-                    e.message + if (e.command) "" else "\nTap Retry to try again.",
-                    retry = !e.command,
+                    "${e.message}\nTap Retry to try again.",
+                    retry = true,
                 )
             }
             is PipelineEvent.TranslationFailed -> notifier.error("Translation failed", "${e.message}\nThe untranslated text was inserted.")
-            is PipelineEvent.CommandFailed -> notifier.error("Command failed", e.message)
             is PipelineEvent.DeliveryFailed -> notifier.error("Could not insert the text", e.message)
             PipelineEvent.MicSilenced -> notifier.error(
                 "Microphone silenced",
@@ -118,7 +120,7 @@ class AppGraph(val app: Application) {
             return
         }
         log.info("Retrying the last failed recording...")
-        enqueue(retryJob(failed.pcm))
+        enqueue(retryJob(failed.pcm, failed.command, failed.selection))
     }
 
     /** Whether [entry] references a local saved recording owned by this device. */
@@ -128,12 +130,13 @@ class AppGraph(val app: Application) {
     fun retryEntry(entry: HistoryEntry): Boolean {
         val pcm = entry.audioFile?.let(failedAudio::read) ?: return false
         log.info("Retrying the recording of ${entry.ts}...")
-        enqueue(retryJob(pcm))
+        enqueue(retryJob(pcm, entry.isCommand, entry.selection?.let { CapturedSelection(it, 0, it.length) }))
         return true
     }
 
-    private fun retryJob(pcm: ShortArray): Job {
+    private fun retryJob(pcm: ShortArray, command: Boolean, selection: CapturedSelection?): Job {
         val s = settings.current
+        if (command) return Job.Command(pcm, s, targetApp = null, selection = selection, retry = true)
         return Job.Dictation(pcm, s, targetApp = null, translation = TranslationPairs.active(s.translation), retry = true)
     }
 

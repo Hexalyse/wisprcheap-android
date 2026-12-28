@@ -41,9 +41,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -106,8 +104,11 @@ class SyncManager(
     private val host = object : SyncHost {
         override val settings: Settings get() = this@SyncManager.settings.current
         override val keys: ApiKeys get() = secrets.current
-        // Only persisted entries are eligible for upload; session-only entries never leave the phone.
-        override val history: List<HistoryEntry> get() = this@SyncManager.history().persistedEntries
+
+        // Only stored entries take part in sync; session-only entries never leave the phone.
+        override suspend fun historyIds(): Set<String> = this@SyncManager.history().ids()
+
+        override suspend fun ownHistory(device: String, skip: Set<String>) = this@SyncManager.history().own(device, skip)
 
         override suspend fun write(settings: Settings, keys: ApiKeys) {
             this@SyncManager.settings.updateAndSave { SyncProfile.mergeSynced(it, settings) }
@@ -174,7 +175,7 @@ class SyncManager(
         scope.launch { secrets.keys.drop(1).debounce(3_000).collect { if (connected) run() } }
         // After dictations: uploads the entry (if enabled) and picks up the other devices' changes.
         scope.launch {
-            history().entries.map { it.size }.distinctUntilChanged().drop(1).debounce(10_000).collect {
+            history().changes.drop(1).debounce(10_000).collect {
                 if (connected) run()
             }
         }
