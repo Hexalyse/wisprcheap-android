@@ -10,6 +10,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.URLEncoder
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 
 /** The server couldn't be reached. */
@@ -52,6 +56,13 @@ class SyncApi(private val client: OkHttpClient, server: String, private val toke
 
     suspend fun stats(from: String, to: String, offsetMinutes: Int): StatsResponse =
         call("GET", "/v1/stats?from=$from&to=$to&offset=$offsetMinutes", null, serializer())
+
+    /** Totals from the day [from] (null = everything), needs `capabilities.reports`. */
+    suspend fun report(from: LocalDate?, zone: ZoneId): ReportResponse {
+        val offset = zone.rules.getOffset(Instant.now()).totalSeconds / 60
+        val since = if (from == null) "" else "&from=$from"
+        return call("GET", "/v1/report?zone=${URLEncoder.encode(zone.id, "UTF-8")}&offset=$offset$since", null, serializer())
+    }
 
     suspend fun rename(name: String) {
         send(client, request(base, "PATCH", "/v1/device", SyncJson.encodeToString(RenameDeviceRequest(name)), token, null))

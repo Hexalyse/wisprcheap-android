@@ -2,6 +2,7 @@ package io.github.hexalyse.wisprcheap.data
 
 import io.github.hexalyse.wisprcheap.core.history.HistoryEntry
 import io.github.hexalyse.wisprcheap.core.history.HistoryJson
+import io.github.hexalyse.wisprcheap.core.history.Period
 import io.github.hexalyse.wisprcheap.core.history.Timestamps
 import io.github.hexalyse.wisprcheap.core.history.TranscriptionInfo
 import kotlinx.coroutines.flow.first
@@ -51,6 +52,7 @@ class HistoryRepositoryTest {
         assertEquals(HistoryView(listOf(recent), older = 1, loaded = true), history.view.first { it.loaded })
         assertEquals(setOf("old", "recent"), history.ids())
         assertEquals(2, history.byMonth().sumOf { it.dictations })
+        assertEquals(listOf(1, 1, 2), listOf(Period.WEEK, Period.DAYS_30, Period.ALL).map { history.stats(it, ownOnly = true).summary.dictations })
         assertEquals(0, history.changes.value, "reading the file must not start a sync")
 
         history.loadOlder()

@@ -1,6 +1,7 @@
 package io.github.hexalyse.wisprcheap.runtime
 
 import android.text.InputType
+import io.github.hexalyse.wisprcheap.core.history.Period
 import io.github.hexalyse.wisprcheap.core.pipeline.CapturedSelection
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -57,6 +58,11 @@ class AppState {
     val lastText = MutableStateFlow<String?>(null)
     val lastFailed = MutableStateFlow<LastFailed?>(null)
     val busyLabel = MutableStateFlow("Transcribing...")
+
+    /** What the statistics show, on Home and in Activity. Kept here so that changing tabs doesn't reset it. */
+    val homePeriod = MutableStateFlow(Period.MONTH)
+    val homeAllDevices = MutableStateFlow(false)
+    val statsPeriod = MutableStateFlow(Period.ALL)
 
     fun updateEditor(transform: (EditorState) -> EditorState) = editor.update(transform)
 }

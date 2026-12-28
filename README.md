@@ -24,7 +24,7 @@ the same providers, prompts, prices and history format.
 - **Text insertion** works like a keyboard, without replacing yours and without touching the
   clipboard. There are fallbacks for unusual apps. If you switch to another app before the text is
   ready, it is copied to the clipboard instead.
-- **History, monthly cost and word stats, and a log**, all kept on the phone. The history can be
+- **History, cost and word stats** (last 7 or 30 days, this month, all time) **and a log**, all kept on the phone. The history can be
   exported in the desktop `history.jsonl` format.
 - **Optional sync** with your computers and other phones through your own
   [wisprcheap sync server](https://github.com/Hexalyse/wisprcheap/tree/master/server) (see below).
@@ -64,7 +64,8 @@ Updates install over the previous version: every release is signed with the same
 If you run a [wisprcheap sync server](https://github.com/Hexalyse/wisprcheap/tree/master/server), the
 phone can share its settings with the desktop app and your other phones: speech-to-text, cleanup,
 command and translation settings, the API keys, the dictionary, translation pairs and custom prices.
-The history can be uploaded too, so Home can show **this month for all your devices**.
+The history can be uploaded too, so Home can show **the statistics of all your devices**
+(any period with server 1.0.0 or newer, only this month with older ones).
 
 1. On the server's web page, choose **Devices → Add a device**.
 2. Tap **Open WisprCheap** on the same phone, scan the QR code with the camera, or go to *Settings → Sync* and type

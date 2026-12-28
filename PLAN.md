@@ -586,8 +586,10 @@ the app is compared, not the field.
      "Ready: tap a text field" / "Recording…" / "Transcribing (2 queued)…" / "Paused" / "Setup needed".
      Pause switch.
    - *Finish setup* card (only while incomplete): checklist with deep links (section 9.3).
-   - *This month* card: big "~$0.12", then words, dictations and audio minutes; small bar chart of
-     words per day (Compose Canvas, no chart library); "<$0.01" for tiny non-zero amounts.
+   - *Statistics* card: period (7 days, 30 days, this month, all time; `Period`), big "~$0.12", then words and
+     dictations; small bar chart of words per day, or per month for all time (Compose Canvas, no chart library);
+     "<$0.01" for tiny non-zero amounts. "All devices" comes from the server: `/v1/report` when it has
+     `capabilities.reports`, else `/v1/stats` for the current month only.
    - *Translation* chips: Off / French → English / … (only if pairs exist).
    - *Try it here*: a text field to test the bubble. Note that it doesn't prove the background mic
      works (see Phase 0).
@@ -601,6 +603,7 @@ the app is compared, not the field.
      - actions: Copy, Share, Retry (failed with audio), Delete.
      - Toolbar: search, filter (failed only, commands), export JSONL (Appendix D), clear.
    - **Stats**:
+     - the same periods as on Home, all time by default, which also lists the months;
      - month cards and a table, as in desktop `wisprcheap stats`: Month, Dictations, Words,
        Audio min, Transcribe, Polish, Total, Per 10k words;
      - totals row; command count;

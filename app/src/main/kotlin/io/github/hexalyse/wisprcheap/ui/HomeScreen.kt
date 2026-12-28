@@ -51,8 +51,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,16 +66,16 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hexalyse.wisprcheap.WisprApp
-import io.github.hexalyse.wisprcheap.core.history.HistoryEntry
 import io.github.hexalyse.wisprcheap.core.history.Money
-import io.github.hexalyse.wisprcheap.core.history.MonthTotals
-import io.github.hexalyse.wisprcheap.core.history.Stats
+import io.github.hexalyse.wisprcheap.core.history.Period
+import io.github.hexalyse.wisprcheap.core.history.PeriodSummary
 import io.github.hexalyse.wisprcheap.core.settings.Validation
 import io.github.hexalyse.wisprcheap.core.translate.TranslationPairs
 import io.github.hexalyse.wisprcheap.overlay.RecordRed
 import io.github.hexalyse.wisprcheap.sync.SyncManager
+import kotlinx.coroutines.CancellationException
 import java.time.LocalDate
-import java.time.ZoneId
+import java.time.YearMonth
 
 @Composable
 fun HomeScreen(onOpenPage: (Page) -> Unit) {
@@ -89,7 +89,6 @@ fun HomeScreen(onOpenPage: (Page) -> Unit) {
     val busy by g.state.busyLabel.collectAsStateWithLifecycle()
     val lastText by g.state.lastText.collectAsStateWithLifecycle()
     val lastFailed by g.state.lastFailed.collectAsStateWithLifecycle()
-    val history by g.history.view.collectAsStateWithLifecycle()
     var setup by remember { mutableStateOf(SetupStatus.read(context)) }
     LifecycleResumeEffect(Unit) {
         setup = SetupStatus.read(context)
@@ -151,7 +150,7 @@ fun HomeScreen(onOpenPage: (Page) -> Unit) {
                 }
             }
         }
-        item { MonthCard(history.entries) }
+        item { StatsCard() }
         val pairs = TranslationPairs.build(settings.translation.pairs).first
         if (pairs.isNotEmpty()) {
             item {
@@ -273,69 +272,82 @@ private fun SetupItem(title: String, subtitle: String, done: Boolean, action: @C
     }
 }
 
+/** The numbers on the card, and what they are for. */
+private class ShownStats(val period: Period, val allDevices: Boolean, val summary: PeriodSummary?, val error: String?)
+
 @Composable
-private fun MonthCard(allEntries: List<HistoryEntry>) {
-    val zone = ZoneId.systemDefault()
-    val today = LocalDate.now(zone)
-    val month = "%04d-%02d".format(today.year, today.monthValue)
-    val sync = WisprApp.graph.sync
-    val syncStatus by sync.status.collectAsStateWithLifecycle()
-    val serverMonth = syncStatus.month?.takeIf { it.month == month && syncStatus.phase != SyncManager.Phase.OFF }
-    var allDevices by rememberSaveable { mutableStateOf(false) }
-    val showAll = allDevices && serverMonth != null
-    // Other devices' entries (sync download) count only in "All devices".
-    val entries = remember(allEntries, showAll, syncStatus.phase) {
-        if (showAll) allEntries else allEntries.filter { it.device == null || it.device == sync.deviceId }
-    }
-    val totals = remember(entries, showAll, serverMonth) {
-        val m = serverMonth
-        if (allDevices && m != null) {
-            MonthTotals(month, m.totalUsd, m.words.toInt(), m.entries.toInt())
-        } else {
-            Stats.monthTotals(entries, month, zone)
+private fun StatsCard() {
+    val g = WisprApp.graph
+    val period by g.state.homePeriod.collectAsStateWithLifecycle()
+    val allDevices by g.state.homeAllDevices.collectAsStateWithLifecycle()
+    val changes by g.history.changes.collectAsStateWithLifecycle()
+    val sync by g.sync.status.collectAsStateWithLifecycle()
+    val today = LocalDate.now()
+    // Older servers only give the current month.
+    val serverMonth = sync.month?.takeIf { it.month == YearMonth.from(today).toString() && period == Period.MONTH }
+    val canShowAll = sync.phase != SyncManager.Phase.OFF && (sync.reports || serverMonth != null)
+    val showAll = allDevices && canShowAll
+    val current by produceState<ShownStats?>(null, period, showAll, changes, sync.lastSync, sync.reports, today) {
+        value = try {
+            val summary = when {
+                !showAll -> g.history.stats(period, ownOnly = true).summary
+                sync.reports -> g.sync.summary(period)
+                else -> serverMonth?.let { PeriodSummary(it.totalUsd, it.words.toInt(), it.entries.toInt(), chart = emptyList()) }
+            }
+            ShownStats(period, showAll, summary, null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ShownStats(period, showAll, null, e.message ?: e.javaClass.simpleName)
         }
     }
-    val perDay = remember(entries) {
-        val days = IntArray(today.lengthOfMonth())
-        entries.forEach { e ->
-            val d = io.github.hexalyse.wisprcheap.core.history.Timestamps.parse(e.ts)?.atZone(zone)?.toLocalDate() ?: return@forEach
-            if (d.year == today.year && d.monthValue == today.monthValue) days[d.dayOfMonth - 1] += e.words
-        }
-        days
-    }
-    SectionCard(Stats.monthName(month)) {
-        if (serverMonth != null) {
+    // Never show the numbers of the previous choice while the new ones are on their way.
+    val shown = current?.takeIf { it.period == period && it.allDevices == showAll }
+    val summary = shown?.summary
+    SectionCard("Statistics") {
+        PeriodPicker(period, Modifier.padding(horizontal = 16.dp)) { g.state.homePeriod.value = it }
+        if (canShowAll) {
             Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = !allDevices, onClick = { allDevices = false }, label = { Text("This phone") })
+                FilterChip(selected = !allDevices, onClick = { g.state.homeAllDevices.value = false }, label = { Text("This phone") })
                 FilterChip(
                     selected = allDevices,
-                    onClick = { allDevices = true },
-                    label = { Text(if (syncStatus.devices > 1) "All ${syncStatus.devices} devices" else "All devices") },
+                    onClick = { g.state.homeAllDevices.value = true },
+                    label = { Text(if (sync.devices > 1) "All ${sync.devices} devices" else "All devices") },
                 )
             }
         }
         Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.Bottom) {
-            Text(Money.approx(totals.costUsd), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold)
+            Text(summary?.let { Money.approx(it.costUsd) } ?: "…", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.width(12.dp))
             Column {
-                Text("${Money.thousands(totals.words)} words", style = MaterialTheme.typography.bodyMedium)
-                Text("${totals.dictations} dictations", style = MaterialTheme.typography.bodyMedium)
+                Text("${summary?.let { Money.thousands(it.words) } ?: "…"} words", style = MaterialTheme.typography.bodyMedium)
+                Text("${summary?.let { Money.thousands(it.dictations) } ?: "…"} dictations", style = MaterialTheme.typography.bodyMedium)
             }
         }
-        val barColor = MaterialTheme.colorScheme.primary
-        val emptyColor = MaterialTheme.colorScheme.surfaceVariant
-        Canvas(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 16.dp, vertical = 8.dp)) {
-            val max = (perDay.maxOrNull() ?: 0).coerceAtLeast(1)
-            val step = size.width / perDay.size
-            perDay.forEachIndexed { i, words ->
-                val h = if (words == 0) 2.dp.toPx() else (size.height * words / max).coerceAtLeast(3.dp.toPx())
-                drawRoundRect(
-                    color = if (words == 0) emptyColor else barColor,
-                    topLeft = Offset(i * step + step * 0.15f, size.height - h),
-                    size = Size(step * 0.7f, h),
-                    cornerRadius = CornerRadius(2.dp.toPx()),
-                )
-            }
+        shown?.error?.let { Hint("Could not get the statistics of all devices: $it") }
+        val chart = summary?.chart.orEmpty()
+        WordsChart(chart)
+        if (chart.isNotEmpty()) Hint(if (period == Period.ALL) "Words per month" else "Words per day")
+    }
+}
+
+@Composable
+private fun WordsChart(words: List<Int>) {
+    val barColor = MaterialTheme.colorScheme.primary
+    val emptyColor = MaterialTheme.colorScheme.surfaceVariant
+    Canvas(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        if (words.isEmpty()) return@Canvas
+        val max = words.max().coerceAtLeast(1)
+        val step = size.width / words.size
+        val width = (step * 0.7f).coerceAtMost(28.dp.toPx())
+        words.forEachIndexed { i, n ->
+            val h = if (n == 0) 2.dp.toPx() else (size.height * n / max).coerceAtLeast(3.dp.toPx())
+            drawRoundRect(
+                color = if (n == 0) emptyColor else barColor,
+                topLeft = Offset(i * step + (step - width) / 2, size.height - h),
+                size = Size(width, h),
+                cornerRadius = CornerRadius(2.dp.toPx()),
+            )
         }
     }
 }

@@ -1,6 +1,7 @@
 package io.github.hexalyse.wisprcheap.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -26,6 +28,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -52,6 +55,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import io.github.hexalyse.wisprcheap.core.history.Period
 
 @Composable
 fun WisprTheme(content: @Composable () -> Unit) {
@@ -84,6 +88,16 @@ fun SectionCard(title: String? = null, content: @Composable ColumnScope.() -> Un
                 )
             }
             content()
+        }
+    }
+}
+
+/** Chips to choose the period of the statistics. */
+@Composable
+fun PeriodPicker(selected: Period, modifier: Modifier = Modifier, onSelect: (Period) -> Unit) {
+    Row(Modifier.horizontalScroll(rememberScrollState()).then(modifier), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Period.entries.forEach { p ->
+            FilterChip(selected = p == selected, onClick = { onSelect(p) }, label = { Text(p.label) })
         }
     }
 }

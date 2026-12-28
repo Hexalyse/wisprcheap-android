@@ -2,7 +2,9 @@ package io.github.hexalyse.wisprcheap.data
 
 import io.github.hexalyse.wisprcheap.core.history.HistoryArchive
 import io.github.hexalyse.wisprcheap.core.history.HistoryEntry
-import io.github.hexalyse.wisprcheap.core.history.MonthStats
+import io.github.hexalyse.wisprcheap.core.history.Period
+import io.github.hexalyse.wisprcheap.core.history.PeriodStats
+import io.github.hexalyse.wisprcheap.core.history.UsageStats
 import io.github.hexalyse.wisprcheap.core.pipeline.HistoryStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +19,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.OutputStream
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 
 /** The history as shown by the app. */
@@ -109,7 +112,14 @@ class HistoryRepository(
     suspend fun own(device: String, skip: Set<String>): List<HistoryEntry> = locked { archive.own(device, skip) }
 
     /** Statistics of every month, newest first. */
-    suspend fun byMonth(): List<MonthStats> = locked { archive.byMonth(ZoneId.systemDefault()) }
+    suspend fun byMonth(): List<UsageStats> = locked { archive.byMonth(ZoneId.systemDefault()) }
+
+    /** Statistics of a period. [ownOnly]: without the entries downloaded from other devices. */
+    suspend fun stats(period: Period, ownOnly: Boolean): PeriodStats = locked {
+        val zone = ZoneId.systemDefault()
+        val device = deviceId()
+        archive.stats(period, LocalDate.now(zone), zone) { !ownOnly || it.device == null || it.device == device }
+    }
 
     /** Writes the whole history as JSONL (desktop-compatible) to [out]. */
     suspend fun export(out: OutputStream) = locked { archive.export(out) }

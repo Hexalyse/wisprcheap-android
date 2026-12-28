@@ -5,6 +5,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -77,7 +78,12 @@ class HistoryRetentionTest {
         assertEquals(listOf(older, first, remote), archive().entries)
 
         // Statistics, sync and export still see everything.
-        assertEquals(listOf("2026-10", "2026-08", "2026-07"), a.byMonth(ZoneOffset.UTC).map { it.month })
+        assertEquals(listOf("2026-10", "2026-08", "2026-07"), a.byMonth(ZoneOffset.UTC).map { it.label })
+        val today = LocalDate.parse("2026-10-03")
+        fun words(period: Period, include: (HistoryEntry) -> Boolean = { true }) = a.stats(period, today, ZoneOffset.UTC, include).summary.words
+        assertEquals(older.words + first.words + remote.words, words(Period.ALL))
+        assertEquals(older.words + first.words, words(Period.ALL) { it.device == null })
+        assertEquals(remote.words, words(Period.WEEK))
         assertEquals(listOf(older, first), a.own("dev_phone", emptySet()))
         assertEquals(listOf(older), a.own("dev_phone", setOf(first.id!!)))
         val out = ByteArrayOutputStream()

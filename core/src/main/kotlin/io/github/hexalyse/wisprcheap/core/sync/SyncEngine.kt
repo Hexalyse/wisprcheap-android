@@ -113,6 +113,8 @@ data class SyncOutcome(
     /** This month, every device. */
     val month: MonthStats? = null,
     val devices: Int = 0,
+    /** The server can add up any period ([SyncApi.report]). */
+    val reports: Boolean = false,
     val deviceId: String = "",
     val warnings: List<String> = emptyList(),
     val pending: Int = 0,
@@ -417,7 +419,7 @@ class SyncEngine(
                     warn("couldn't report the completed sync: ${e.message}")
                 }
             }
-            return SyncOutcome(first, pulled, applied, pushed, uploaded, downloaded, monthStats, devices, st.deviceId, warnings, pending)
+            return SyncOutcome(first, pulled, applied, pushed, uploaded, downloaded, monthStats, devices, me.capabilities.reports, st.deviceId, warnings, pending)
         }
 
         /** Compares the local profile with the snapshot; every difference is queued with a fresh HLC. */

@@ -2,6 +2,7 @@ package io.github.hexalyse.wisprcheap.core.sync
 
 import io.github.hexalyse.wisprcheap.core.history.Costs
 import io.github.hexalyse.wisprcheap.core.history.HistoryEntry
+import io.github.hexalyse.wisprcheap.core.history.Period
 import io.github.hexalyse.wisprcheap.core.history.PolishInfo
 import io.github.hexalyse.wisprcheap.core.history.Timestamps
 import io.github.hexalyse.wisprcheap.core.history.TranscriptionInfo
@@ -17,6 +18,8 @@ import mockwebserver3.RecordedRequest
 import okhttp3.OkHttpClient
 import java.io.IOException
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -59,7 +62,7 @@ private class FakeServer : Dispatcher() {
                         DeviceInfo(device, device, "android"),
                         serverTime = Timestamps.iso(Instant.ofEpochMilli(serverNowMs())),
                         keyring = keyring,
-                        capabilities = Capabilities(syncReport = true),
+                        capabilities = Capabilities(syncReport = true, reports = true),
                     ),
                 ),
             )
@@ -113,6 +116,15 @@ private class FakeServer : Dispatcher() {
                 val entries = records.values.filter { it.kind == "history" && !it.deleted }
                 val stats = MonthStats(month, entries = entries.size.toLong(), words = entries.sumOf { it.stats?.words ?: 0 })
                 json(SyncJson.encodeToString(StatsResponse(listOf(stats), tokens.values.map { DeviceInfo(it.second, it.second) })))
+            }
+            "GET /v1/report" -> {
+                // Only answers what the app must ask: its own days, in its time zone.
+                if (url.queryParameter("zone") != "Europe/Paris" || url.queryParameter("offset") !in listOf("60", "120")) return json("{}", 400)
+                json(
+                    """{"totals":{"recordings":9,"dictations":5,"commands":2,"failed":1,"words":100,"totalUsd":0.25},"latency":[[800,7]],""" +
+                        """"daily":[{"label":"2026-12-31","count":3,"words":60,"usd":0.1},{"label":"2026-12-02","words":30}],""" +
+                        """"months":[{"label":"2026-12","words":70},{"label":"2026-10","words":${if (url.queryParameter("from") == null) 30 else 0}}],"devices":[]}""",
+                )
             }
             else -> json("""{"error":"not_found","message":"${request.method} $url"}""", 404)
         }
@@ -175,6 +187,24 @@ class SyncEngineTest {
         words = words,
         costUsd = Costs(0.0001, 0.00001, 0.00011),
     )
+
+    @Test
+    fun reportOfEveryDevice() = runTest {
+        fake.device("a")
+        val zone = ZoneId.of("Europe/Paris")
+        val api = SyncApi(http, url, "wcs_a")
+        val today = LocalDate.parse("2026-12-31")
+        suspend fun summary(p: Period) = api.report(p.firstDay(today), zone).summary(p, today)
+
+        val month = summary(Period.MONTH)
+        assertEquals(listOf(100, 7), listOf(month.words, month.dictations))
+        assertEquals(0.25, month.costUsd)
+        assertEquals(31, month.chart.size)
+        // The server gives the last 30 days: the words of the 1st are what's left.
+        assertEquals(listOf(10, 30, 60), listOf(month.chart[0], month.chart[1], month.chart[30]))
+        assertEquals(listOf(0, 0, 0, 0, 0, 0, 60), summary(Period.WEEK).chart)
+        assertEquals(listOf(30, 0, 70), summary(Period.ALL).chart)
+    }
 
     private suspend fun ready(): Triple<MemoryHost, DataKey, SyncCredentials> {
         fake.device("a")

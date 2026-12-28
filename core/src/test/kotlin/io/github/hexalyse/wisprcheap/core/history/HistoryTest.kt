@@ -3,6 +3,7 @@ package io.github.hexalyse.wisprcheap.core.history
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.Json
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -60,7 +61,7 @@ class HistoryTest {
     }
 
     @Test
-    fun monthTotalsAndStats() {
+    fun periodTotalsAndMonths() {
         val zone = ZoneId.of("Europe/Paris")
         val entries = listOf(
             base,
@@ -69,12 +70,27 @@ class HistoryTest {
             base.copy(words = 0, text = "", costUsd = Costs(0.0001, null, null)), // empty transcript
             base.copy(mode = HistoryEntry.MODE_COMMAND, words = 4),
         )
-        val sept = Stats.monthTotals(entries, "2026-09", zone)
-        assertEquals(6, sept.words)
-        assertEquals(2, sept.dictations) // base + command; failed and empty don't count
-        assertEquals(0.0002797 * 2 + 0.0001, sept.costUsd, 1e-12)
+        fun totals(period: Period, today: String) =
+            PeriodTotals(period, LocalDate.parse(today), zone).also { entries.forEach(it::add) }.build()
+        val september = totals(Period.MONTH, "2026-09-30").summary.chart
+        assertEquals(30, september.size)
+        assertEquals(6, september[28])
+        assertEquals(6, september.sum())
+        val week = totals(Period.WEEK, "2026-10-01")
+        assertEquals(listOf(0, 0, 0, 0, 6, 0, 10), week.summary.chart)
+        assertEquals(16, week.summary.words)
+        assertEquals(3, week.summary.dictations) // 2 dictations + command; failed and empty don't count
+        assertEquals(0.0002797 * 2 + 0.0001 + 0.001, week.summary.costUsd, 1e-12)
+        assertEquals(2 to 1, week.usage.dictations to week.usage.commands)
+        assertEquals(0.0002797 * 2 + 0.001, week.usage.totalUsd, 1e-12) // successful ones only
+        assertEquals(10, totals(Period.MONTH, "2026-10-05").summary.words)
+        assertEquals(10, totals(Period.WEEK, "2026-10-06").summary.words)
+        assertEquals(16, totals(Period.DAYS_30, "2026-10-28").summary.words)
+        assertEquals(10, totals(Period.DAYS_30, "2026-10-29").summary.words)
+        assertEquals(listOf(6, 10, 0, 0), totals(Period.ALL, "2026-12-28").summary.chart)
+        assertEquals(listOf(0), PeriodTotals(Period.ALL, LocalDate.parse("2026-12-28"), zone).build().summary.chart)
         val stats = Stats.byMonth(entries, zone)
-        assertEquals(listOf("2026-10", "2026-09"), stats.map { it.month })
+        assertEquals(listOf("2026-10", "2026-09"), stats.map { it.label })
         assertEquals(1, stats[1].dictations)
         assertEquals(1, stats[1].commands)
         assertEquals(10, stats[0].words)

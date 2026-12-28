@@ -11,6 +11,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 
 /**
@@ -119,11 +120,22 @@ class HistoryArchive(private val file: File) {
     }
 
     /** Statistics of every month, newest first. */
-    fun byMonth(zone: ZoneId): List<MonthStats> {
+    fun byMonth(zone: ZoneId): List<UsageStats> {
         val months = MonthlyStats(zone)
         forEachLine { line -> decode(line)?.let(months::add) }
         items.forEach { if (!it.persistent) months.add(it.entry) }
         return months.build()
+    }
+
+    /** Statistics of a [period], over the entries that [include] accepts. */
+    fun stats(period: Period, today: LocalDate, zone: ZoneId, include: (HistoryEntry) -> Boolean = { true }): PeriodStats {
+        val totals = PeriodTotals(period, today, zone)
+        val since = period.firstDay(today)?.let { Timestamps.iso(it.atStartOfDay(zone).toInstant()) }
+        forEachLine { line ->
+            if (since == null || Head.of(line).let { it != null && it.ts >= since }) decode(line)?.takeIf(include)?.let(totals::add)
+        }
+        items.forEach { if (!it.persistent && include(it.entry)) totals.add(it.entry) }
+        return totals.build()
     }
 
     /** Writes all the entries, in the same format. */

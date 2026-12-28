@@ -1,5 +1,7 @@
 package io.github.hexalyse.wisprcheap.core.sync
 
+import io.github.hexalyse.wisprcheap.core.history.Period
+import io.github.hexalyse.wisprcheap.core.history.PeriodSummary
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -10,6 +12,8 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
+import java.time.LocalDate
+import java.time.YearMonth
 
 /** JSON of the sync API: unknown keys ignored, nulls omitted. */
 val SyncJson = Json {
@@ -55,7 +59,7 @@ data class MeResponse(
 )
 
 @Serializable
-data class Capabilities(val syncReport: Boolean = false)
+data class Capabilities(val syncReport: Boolean = false, val reports: Boolean = false)
 
 @Serializable
 data class SyncReportRequest(val uploaded: Long, val downloaded: Long, val pending: Long, val appVersion: String)
@@ -150,6 +154,41 @@ data class MonthStats(
 
 @Serializable
 data class StatsResponse(val months: List<MonthStats>, val devices: List<DeviceInfo> = emptyList())
+
+@Serializable
+data class ReportTotals(
+    /** Successful dictations (commands are apart). */
+    val dictations: Long = 0,
+    val commands: Long = 0,
+    val words: Long = 0,
+    val totalUsd: Double = 0.0,
+)
+
+/** A day (`YYYY-MM-DD`) or a month (`YYYY-MM`). */
+@Serializable
+data class ReportRow(val label: String, val words: Long = 0)
+
+/** Totals of a period for every device, added up by the server (`capabilities.reports`; only the fields used here). */
+@Serializable
+data class ReportResponse(
+    val totals: ReportTotals = ReportTotals(),
+    /** Days with entries among the last 30. */
+    val daily: List<ReportRow> = emptyList(),
+    val months: List<ReportRow> = emptyList(),
+) {
+    fun summary(period: Period, today: LocalDate): PeriodSummary {
+        val days = HashMap<LocalDate, Int>()
+        daily.forEach { row -> runCatching { LocalDate.parse(row.label) }.getOrNull()?.let { days[it] = row.words.toInt() } }
+        val perMonth = HashMap<YearMonth, Int>()
+        months.forEach { row -> runCatching { YearMonth.parse(row.label) }.getOrNull()?.let { perMonth[it] = row.words.toInt() } }
+        // On the 31st, the first day of the month is no longer among the last 30: it has the rest of the words.
+        val first = today.withDayOfMonth(1)
+        if (period == Period.MONTH && today.dayOfMonth == 31) days[first] = (totals.words.toInt() - days.values.sum()).coerceAtLeast(0)
+        return PeriodSummary(
+            totals.totalUsd, totals.words.toInt(), (totals.dictations + totals.commands).toInt(), period.chart(today, days, perMonth),
+        )
+    }
+}
 
 /** What the server may read of a history entry (SPEC.md section 6). */
 @Serializable

@@ -5,6 +5,8 @@ import android.os.SystemClock
 import android.util.AtomicFile
 import io.github.hexalyse.wisprcheap.BuildConfig
 import io.github.hexalyse.wisprcheap.core.history.HistoryEntry
+import io.github.hexalyse.wisprcheap.core.history.Period
+import io.github.hexalyse.wisprcheap.core.history.PeriodSummary
 import io.github.hexalyse.wisprcheap.core.settings.ApiKeys
 import io.github.hexalyse.wisprcheap.core.settings.Settings
 import io.github.hexalyse.wisprcheap.core.sync.DataKey
@@ -49,6 +51,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.io.File
+import java.time.LocalDate
+import java.time.ZoneId
 
 /**
  * The optional sync of this phone: pairing, the passphrase, and the runs. It syncs when the app's
@@ -78,6 +82,8 @@ class SyncManager(
         /** This month, every device. */
         val month: MonthStats? = null,
         val devices: Int = 0,
+        /** The server can add up any period, see [summary]. */
+        val reports: Boolean = false,
     )
 
     /** Pairing done up to the passphrase. */
@@ -197,6 +203,14 @@ class SyncManager(
         if (connected) engine.historyDeleted(entries)
     }
 
+    /** The totals of a period for every device, from the server ([Status.reports]). */
+    suspend fun summary(period: Period): PeriodSummary {
+        val c = credentials.current ?: throw IllegalStateException("sync is off")
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        return SyncApi(http, c.server, c.token).report(period.firstDay(today), zone).summary(period, today)
+    }
+
     /** One sync; serialised and cancellation-safe across disconnects. */
     suspend fun run(): Result<SyncOutcome> {
         val gen = generation
@@ -236,7 +250,7 @@ class SyncManager(
                     it.copy(
                         phase = if (out.pending == 0) Phase.OK else Phase.ERROR, server = c.server, username = st.username, deviceName = st.deviceName,
                         lastSync = st.lastSync?.let { timestamp -> java.time.Instant.parse(timestamp).toEpochMilli() },
-                        message = if (out.pending == 0) "" else "${out.pending} changes are waiting to sync. Check the activity log.", month = out.month, devices = out.devices,
+                        message = if (out.pending == 0) "" else "${out.pending} changes are waiting to sync. Check the activity log.", month = out.month, devices = out.devices, reports = out.reports,
                     )
                 }
                 val secs = "%.1f".format(java.util.Locale.ROOT, (System.nanoTime() - started) / 1e9)

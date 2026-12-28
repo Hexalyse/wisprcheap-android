@@ -50,7 +50,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hexalyse.wisprcheap.WisprApp
 import io.github.hexalyse.wisprcheap.core.history.HistoryEntry
 import io.github.hexalyse.wisprcheap.core.history.Money
-import io.github.hexalyse.wisprcheap.core.history.MonthStats
+import io.github.hexalyse.wisprcheap.core.history.Period
+import io.github.hexalyse.wisprcheap.core.history.UsageStats
 import io.github.hexalyse.wisprcheap.core.history.Stats
 import io.github.hexalyse.wisprcheap.core.history.Timestamps
 import kotlinx.coroutines.launch
@@ -271,22 +272,35 @@ private fun HistoryDetail(e: HistoryEntry, onDismiss: () -> Unit, onDelete: () -
 private fun StatsTab() {
     val history = WisprApp.graph.history
     val changes by history.changes.collectAsStateWithLifecycle()
-    // Added up from the file: it goes further back than the entries in memory.
-    val months by produceState<List<MonthStats>?>(null, changes) { value = history.byMonth() }
+    val period by WisprApp.graph.state.statsPeriod.collectAsStateWithLifecycle()
+    // Added up from the file: it goes further back than the entries in memory. "All time" also shows every month.
+    val rows by produceState<List<UsageStats>?>(null, changes, period) {
+        val total = history.stats(period, ownOnly = false).usage
+        value = if (period == Period.ALL) listOf(total) + history.byMonth() else listOf(total)
+    }
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (months?.isEmpty() == true) item { Hint("No successful dictation yet.") }
-        items(months.orEmpty(), key = { it.month }) { m ->
-            SectionCard("${Stats.monthName(m.month)} ${m.month.substringBefore('-')}") {
-                StatLine("Dictations", "${m.dictations}" + if (m.commands > 0) "  (+ ${m.commands} commands)" else "")
-                StatLine("Words", Money.thousands(m.words))
-                StatLine("Audio", "%.1f min".format(Locale.ROOT, m.audioMinutes))
-                StatLine("Transcription", Money.table(m.transcribeUsd))
-                StatLine("Cleanup / LLM", Money.table(m.polishUsd))
-                StatLine("Total", Money.table(m.totalUsd), bold = true)
-                StatLine("Per 10k words", m.per10kWords?.let(Money::table) ?: "—")
-                if (m.unknownPrice > 0) Hint("${m.unknownPrice} entries used a model without a known price (counted as \$0). Add it in Settings → Prices.")
-            }
+        item { PeriodPicker(period) { WisprApp.graph.state.statsPeriod.value = it } }
+        val total = rows?.first()
+        if (total != null && total.dictations + total.commands == 0) {
+            item { Hint(if (period == Period.ALL) "No successful dictation yet." else "No successful dictation in this period.") }
+        } else {
+            items(rows.orEmpty(), key = { it.label }) { UsageCard(it) }
         }
+    }
+}
+
+@Composable
+private fun UsageCard(s: UsageStats) {
+    val month = s.label.takeIf { Period.entries.none { p -> p.label == it } }
+    SectionCard(if (month == null) s.label else "${Stats.monthName(month)} ${month.substringBefore('-')}") {
+        StatLine("Dictations", "${s.dictations}" + if (s.commands > 0) "  (+ ${s.commands} commands)" else "")
+        StatLine("Words", Money.thousands(s.words))
+        StatLine("Audio", "%.1f min".format(Locale.ROOT, s.audioMinutes))
+        StatLine("Transcription", Money.table(s.transcribeUsd))
+        StatLine("Cleanup / LLM", Money.table(s.polishUsd))
+        StatLine("Total", Money.table(s.totalUsd), bold = true)
+        StatLine("Per 10k words", s.per10kWords?.let(Money::table) ?: "—")
+        if (s.unknownPrice > 0) Hint("${s.unknownPrice} entries used a model without a known price (counted as \$0). Add it in Settings → Prices.")
     }
 }
 
